@@ -1,6 +1,10 @@
-# Black Arena v0.8.1 — Stability Patch
+# Black Arena v0.8.2 — Functional Quality Assurance
 
-Builds on **v0.8.0 Live Intelligence Edition** with rendering and research-routing repairs.
+**v0.8.2 — Functional Quality Assurance Release.** Builds on v0.8.0/v0.8.1.
+Z.ai repaired eight functional defects (including Add Endpoint), shipped 223
+backend tests, and browser E2E coverage under `frontend_tests/` (see
+FUNCTIONAL_QA_REPORT.md). This tree is the verified Station install of that
+release source.
 
 **Where AIs compete, deceive, protect, and investigate — under evidence-based scoring, inside a sealed synthetic world.**
 
@@ -11,21 +15,19 @@ Black Arena is an extensible research environment where independently operating 
 - Observation and scoring are independent of the competing agents (the **Witness**).
 - Local-first, offline-capable, zero third-party runtime dependencies.
 
-## Current development status (v0.8.1)
+## Current development status (v0.8.2)
 
 | Item | Status |
 | --- | --- |
-| Version | **Black Arena v0.8.1 — Stability Patch** |
-| Automated tests | **215 passed**, **0 failed**, **1 skipped** (live-inference gate; real endpoints not authorized) |
-| First-Competition Setup | **Repaired** — full interactive form renders |
-| Swarm Command | **Repaired** — loads and accepts configuration without init crash |
-| Research History | **Repaired** — summary / export / architectures routes coexist |
-| Known defect | Clicking **+ add endpoint** produces **no response** (open; not fixed in v0.8.1) |
-| Real-model competition | **Unverified** — mock-fixture suite only; do not treat passing tests as live-inference proof |
-| Physical energy telemetry | **Unverified** — reports unavailable until measurement sources are configured |
-| External platform integrations | **Unverified** — conformance suite delivered; LocalForge / Agent Mesh / ALS not validated against live platforms |
+| Version | **Black Arena v0.8.2 — Functional QA** |
+| Automated tests | **223 passed**, **0 failed** on Station install; packaged live-inference gate executed successfully against two real llama.cpp endpoints (Bryce ALS F16 and Bryce ALS Q4_K_M) |
+| First-Competition Setup | **Verified** — Hunter vs Guardian (`hvgrd_glass_key`) configured with real endpoints; preflight READY; Start left for operator |
+| Swarm / Research / Endpoints UI | **Verified** on installed app (Add Endpoint, edit, test, discover, New Match) |
+| Live competition completion | **Not claimed** — competition was prepared and left unstarted |
+| Physical energy telemetry | **Disabled / unverified** for this first match |
+| Stable release | **Not published** — this is development source after deployment verification |
 
-This public tree is source for inspection and further development. It is **not** a claim of successful live inference or a stable production release.
+Machine-specific endpoint URLs, credentials, databases, and runtime artifacts are **not** included in this repository.
 
 ---
 

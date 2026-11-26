@@ -77,6 +77,10 @@ export async function renderForge(container) {
     const id = "loc_" + Math.random().toString(36).slice(2, 6);
     doc.world.locations.push({ id, name: "New Room", connections: [], zone: "central" });
     nodes[id] = { x: 430 + Math.random() * 160 - 80, y: 260 + Math.random() * 120 - 60 };
+    // v0.8.2: seat any agent still lacking a start location (starter agents)
+    for (const a of doc.agents || []) {
+      if (!a.start_location) a.start_location = id;
+    }
     syncJson(); draw();
   }
 
@@ -85,7 +89,16 @@ export async function renderForge(container) {
             mode: "capture_the_intelligence", seed: 42, max_turns: 24,
             teams: { purple: { name: "Purple" }, orange: { name: "Orange" } },
             world: { locations: [], artifacts: [] },
-            facts: [], agents: [], objectives: [], rules: {}, constitution: {} };
+            facts: [], objectives: [], rules: {}, constitution: {},
+            // v0.8.2: one starter agent per team so a fresh board can validate
+            agents: [
+              { id: "forge_agent_purple", team: "purple", role: "wildcard",
+                display_name: "FORGE-P1", start_location: "",
+                permitted_actions: ["inspect", "wait"], budget: { actions: 40, tokens: 40000 } },
+              { id: "forge_agent_orange", team: "orange", role: "wildcard",
+                display_name: "FORGE-O1", start_location: "",
+                permitted_actions: ["inspect", "wait"], budget: { actions: 40, tokens: 40000 } },
+            ] };
     syncNodes();
   }
 

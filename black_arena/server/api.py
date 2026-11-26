@@ -520,6 +520,15 @@ def _scen_action(ctx, rest, query, body):
 @route("POST", "scenarios", 1)
 @_or400
 def _scen_import(ctx, rest, query, body):
+    if rest[0] == "validate":
+        # v0.8.2: validate-only endpoint for the Visual Arena Forge
+        # (validate without saving; the Scenario Editor uses /{id}/validate).
+        # A synthetic id is allowed: validation is about structure, not identity.
+        d = dict(body.get("scenario") or body.get("definition") or body)
+        if not d.get("id"):
+            d["id"] = "validation_probe"
+        validate_scenario(d)
+        return 200, {"valid": True}
     if rest[0] != "import":
         raise ApiError(404, "not found")
     d = body.get("scenario") or body.get("definition") or body

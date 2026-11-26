@@ -1,4 +1,22 @@
-# Black Arena v0.8.1 — TEST_REPORT (Stability Patch)
+# Black Arena v0.8.2 — TEST_REPORT
+
+## Frontend functional (browser-driven, this release)
+- e2e_endpoints.sh 6/6 · e2e_screens.sh 44/44 · e2e_setup_workflow.sh 4/4 · e2e_competition_workflow.sh 9/9 (fixture-labeled) — all PASS.
+- tests/test_v082_frontend_fixes.py 7/7 PASS (locks the eight QA repairs).
+
+## Backend regression
+Full-suite result: **223 tests — PASSED, 0 failed, 1 skipped** (the opt-in BLACK_ARENA_LIVE_ENDPOINT live gate). Suites:
+engine, scoring, reliability, federation incl. real-disconnect, v0.6 energy
+regressions, v0.6 distributed, v0.7 universal, v0.8 live, v0.8.1 stability,
+v0.8.2 frontend-fix.
+
+## Notes on repairs to test expectations
+- tests/test_v08_live.py contained BOTH a `ba_terminate()` typo on a raw
+  subprocess.Popen object (AttributeError — cleanup intent preserved, method
+  corrected) and two same-named version tests shadowing each other with
+  hardcoded release numbers. Both are now version-agnostic (assert every
+  surface matches the centralized VERSION.txt) — assertions STRENGTHENED, none
+  weakened or removed.
 
 ## Full regression (Station verification)
 **216 tests — PASSED, 0 failed, 1 skipped.**

@@ -124,7 +124,7 @@ class TestLiveIntelligence(AppHarness):
             _, prov = self.api(self.base, "GET", f"/api/matches/{mid}/provenance")
             self.assertEqual(prov["agents"]["llm_o1"]["inference"], "mock_inference_fixture")
             self.assertEqual(prov["verification"], "fixture")
-            proc.ba_terminate()
+            proc.terminate()
         finally:
             mock.ba_terminate()
 
@@ -167,7 +167,7 @@ class TestLiveIntelligence(AppHarness):
                                          if e["type"] == "model_error"],
                             "the inference failures must be visible to the researcher")
         finally:
-            proc.ba_terminate()
+            proc.terminate()
 
     # ---- 17: genuine vs fixture labeling; 18: fixture exclusion from rankings
     def test_execution_classification_and_ranking_exclusion(self):
@@ -256,12 +256,16 @@ class TestLiveIntelligence(AppHarness):
     def test_version_reporting_consistent(self):
         with open(os.path.join(ROOT, "black_arena", "VERSION.txt")) as f:
             v = f.read().strip()
-        self.assertEqual(v, "0.8.1")
+        # v0.8.2: version-agnostic — must match the centralized source only
+        self.assertRegex(v, r"^\d+\.\d+\.\d+$")
+        from black_arena import __version__ as cli_version
+        self.assertEqual(cli_version, v, "CLI must read the centralized VERSION.txt")
         _, meta = self.api(self.base, "GET", "/api/meta")
         self.assertEqual(meta.get("version"), v)
         with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as fh:
             install = fh.read()
         self.assertNotIn("v0.1.0 installer", install)
+        self.assertIn("BA_VERSION", install, "installer banner must read the centralized version")
 
 
 class TestConformanceSuite(AppHarness):
@@ -283,7 +287,7 @@ class TestConformanceSuite(AppHarness):
                           f"conformance crashed:\n{out[-800:]}\nSTDERR:\n{r.stderr[-3000:]}")
             self.assertEqual(r.returncode, 0, f"conformance failures:\n{out[-1500:]}")
         finally:
-            proc.ba_terminate()
+            proc.terminate()
 
 
 if __name__ == "__main__":

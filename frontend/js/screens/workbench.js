@@ -40,7 +40,7 @@ async function loadAgents(matchId, agentSel) {
   }
   if (agentSel.options.length) {
     agentSel.selectedIndex = 0;
-    load(matchId, agentSel.value, document.querySelector("#workbench-wrap") || null);
+    load(matchId, agentSel.value, wrap);   // v0.8.2: was querying a nonexistent #workbench-wrap id
   }
 }
 

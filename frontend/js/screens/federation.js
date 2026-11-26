@@ -1,7 +1,7 @@
 // Distributed Laboratories (Phase 7): pairings, envelopes, ingest, packages.
 
 import { api } from "../api.js";
-import { el, toast, table } from "../ui.js";
+import { el, toast, table, openModal } from "../ui.js";   // v0.8.2: openModal was used but never imported
 
 export async function renderFederation(container) {
   const { pairings, lab_id: labId, enabled } = await api.get("/api/fed/pairings");

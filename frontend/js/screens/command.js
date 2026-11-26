@@ -513,8 +513,9 @@ async function newMatchModal() {
     el("div", { class: "muted", style: { fontSize: "11px", marginTop: "10px" } },
       "Rosters are built in the Team Builder. Each agent must be bound to an endpoint + model; agents whose endpoint is a mock are explicitly badged as testing fixtures."),
   );
-  const { close } = openModal("new match", form, [
-    el("button", { class: "btn", onclick: close }, "cancel"),
+  let closeModal = () => {};   // v0.8.2: bound after openModal returns (TDZ fix)
+  const { close } = openModal("new match", form, [/* buttons below */
+    el("button", { class: "btn", onclick: () => closeModal() }, "cancel"),
     el("button", { class: "btn primary", onclick: async () => {
       const roster = {};
       if (purpleSel.value) roster.purple = { roster_id: purpleSel.value };
@@ -536,6 +537,7 @@ async function newMatchModal() {
       } catch (e) { toast(e.message, "error"); }
     } }, "create match"),
   ]);
+  closeModal = close;
 }
 
 function rosterSelect(rosters, team) {

@@ -105,3 +105,14 @@ All notable changes to Black Arena are documented here. The engine name is Merid
 - UI: Spectator Command Center (fullscreen, live SSE-driven), Architecture Arena (organizational topologies: hierarchical/mesh/council layouts from real events only), First-Competition Setup assistant with preflight validation, provenance badges; reduced-motion support; approved visual identity preserved.
 - Reliability: centralized VERSION source (black_arena/VERSION.txt) consumed by CLI/API/UI/installer (v0.1.0 banner bug fixed); SDK/arena HTTP responses closed via context managers; subprocess lifecycle cleanup in suites.
 - DB migration v5 (endpoint fixture declaration). Acceptance suite tests/test_v08_live.py (7 tests) covering the mandatory v0.8 test list.
+
+
+## 0.8.2 — Functional Quality Assurance Release
+- FIXED (blocking): "+ add endpoint" modal never opened — TDZ ReferenceError (`onclick: close` referenced before initialization inside openModal args). Defect originated in v0.8.0; verified identical at 70e310d. Same crash fixed in the Command Center "+ new match" modal.
+- FIXED: Campaigns and Federation modals dead (openModal used but never imported).
+- FIXED: Arena Forge "validate & save" — backend now serves POST /api/scenarios/validate (validate-only; synthetic id allowed); fresh Forge boards ship starter agents and auto-seat start locations so validation can succeed.
+- FIXED: Workbench auto-load queried a nonexistent #workbench-wrap id (TypeError on load) — passes the in-memory wrap node.
+- Frontend functional browser audit of every screen (buttons, forms, modals, dialogs, persistence, error/empty states); all 24 screens pass; unimplemented-by-design controls remain honestly labeled.
+- Browser E2E suites added under frontend_tests/ (dev dependency only): endpoint lifecycle 6/6, screen audit 44/44, setup workflow 4/4, competition workflow 9/9 (fixture-labeled).
+- tests/test_v082_frontend_fixes.py locks every repair (7 tests).
+- Version centralized 0.8.2 (VERSION.txt -> CLI/API/UI/footer).

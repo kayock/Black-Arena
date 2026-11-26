@@ -1,7 +1,7 @@
 // Persistent Campaigns (Phase 14): rounds, carry-over, checkpoints.
 
 import { api } from "../api.js";
-import { el, toast } from "../ui.js";
+import { el, toast, openModal } from "../ui.js";   // v0.8.2: openModal was used but never imported
 
 export async function renderCampaigns(container) {
   const { campaigns } = await api.get("/api/campaigns");

@@ -124,9 +124,10 @@ function endpointModal(existing, kinds) {
 
   const testBtn = el("button", { class: "btn" }, "test before save");
 
+  let closeModal = () => {};   // v0.8.2: bound after openModal returns (TDZ fix)
   const { close } = openModal(existing ? `edit endpoint — ${existing.name}` : "add endpoint", form, [
     testBtn,
-    el("button", { class: "btn", onclick: close }, "cancel"),
+    el("button", { class: "btn", onclick: () => closeModal() }, "cancel"),
     el("button", { class: "btn primary", onclick: async () => {
       let extra = {};
       if (extraIn.value.trim()) {
@@ -154,6 +155,7 @@ function endpointModal(existing, kinds) {
       } catch (e) { toast(e.message, "error"); }
     } }, "save endpoint"),
   ]);
+  closeModal = close;
 
   testBtn.addEventListener("click", async () => {
     testBtn.disabled = true; testBtn.textContent = "probing…";
