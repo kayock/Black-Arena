@@ -11,6 +11,22 @@ Black Arena is an extensible research environment where independently operating 
 - Observation and scoring are independent of the competing agents (the **Witness**).
 - Local-first, offline-capable, zero third-party runtime dependencies.
 
+## Current development status (v0.8.1)
+
+| Item | Status |
+| --- | --- |
+| Version | **Black Arena v0.8.1 — Stability Patch** |
+| Automated tests | **215 passed**, **0 failed**, **1 skipped** (live-inference gate; real endpoints not authorized) |
+| First-Competition Setup | **Repaired** — full interactive form renders |
+| Swarm Command | **Repaired** — loads and accepts configuration without init crash |
+| Research History | **Repaired** — summary / export / architectures routes coexist |
+| Known defect | Clicking **+ add endpoint** produces **no response** (open; not fixed in v0.8.1) |
+| Real-model competition | **Unverified** — mock-fixture suite only; do not treat passing tests as live-inference proof |
+| Physical energy telemetry | **Unverified** — reports unavailable until measurement sources are configured |
+| External platform integrations | **Unverified** — conformance suite delivered; LocalForge / Agent Mesh / ALS not validated against live platforms |
+
+This public tree is source for inspection and further development. It is **not** a claim of successful live inference or a stable production release.
+
 ---
 
 
