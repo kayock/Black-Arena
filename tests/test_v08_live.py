@@ -187,14 +187,17 @@ class TestLiveIntelligence(AppHarness):
                   "orange": {"agents": [{"template_id": "agt_pip_hunter",
                                          "id": "o1", "endpoint_id": self.epid,
                                          "model": "mo"}]}}
-        _, m2 = self.api(self.base, "POST", "/api/matches",
-                         {"scenario_id": "sandbox_blank", "title": "mixed class",
-                          "roster": roster, "seed": 3, "config": {}})
-        mid2 = m2["match"]["id"]
-        _, prov2 = self.api(self.base, "GET", f"/api/matches/{mid2}/provenance")
-        self.assertEqual(prov2["classification"], "mixed_fixture_and_declared_real")
-        self.assertEqual(prov2["verification"], "mixed")
-        self.assertIn("cannot", prov2["note"])
+        # v0.8.3 contract update: an UNREACHABLE "declared real" endpoint can
+        # no longer enter any competition — creation is refused (fail-safe),
+        # and mixed participation requires an explicit execution mode.
+        code, rejection = self.api(self.base, "POST", "/api/matches",
+                                   {"scenario_id": "sandbox_blank",
+                                    "title": "mixed class", "roster": roster,
+                                    "seed": 3, "config": {},
+                                    "execution_mode": "mixed"},
+                                   expect_error=True)
+        self.assertEqual(code, 400, rejection)
+        self.assertIn("unreachable", json.dumps(rejection))
 
     # ---- 6/7/8/9: coordination mechanics via explicit game output
     def test_swarm_coordination_mechanics(self):

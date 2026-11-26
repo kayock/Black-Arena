@@ -120,12 +120,23 @@ export function renderCommand(container) {
 
 function matchSelect() {
   const sel = el("select", { style: { flex: "1", maxWidth: "420px" } }, el("option", { value: "" }, "— select match —"));
-  api.get("/api/matches").then(({ matches }) => {
-    for (const m of matches) {
-      sel.append(el("option", { value: m.id }, `${m.title} · ${m.status}${m.kind === "twinforge" ? " · TWINFORGE" : m.kind === "tournament" ? " · tournament" : ""}`));
-    }
-    if (matchId) sel.value = matchId;
-  });
+  // v0.8.3 (Defect D): authoritative status sync — the option labels are
+  // rebuilt from the API whenever a match lifecycle event arrives, so a
+  // completed competition never keeps displaying "running".
+  async function refreshOptions() {
+    try {
+      const { matches } = await api.get("/api/matches");
+      for (const opt of [...sel.querySelectorAll("option")]) {
+        if (opt.value) opt.remove();
+      }
+      for (const m of matches) {
+        sel.append(el("option", { value: m.id }, `${m.title} · ${m.status}${m.kind === "twinforge" ? " · TWINFORGE" : m.kind === "tournament" ? " · tournament" : ""}`));
+      }
+      if (matchId) sel.value = matchId;
+    } catch (_) { /* transient */ }
+  }
+  refreshOptions();
+  window.__ccMatchOptionsRefresh = refreshOptions;
   sel.addEventListener("change", () => {
     matchId = sel.value || null;
     sessionStorage.setItem("cc_match", matchId || "");
@@ -240,8 +251,10 @@ function onEvent(ev) {
     renderScorePanel();
     if (ev.payload.kind === "team") bumpScore(ev.payload.subject, ev.payload.total);
   }
-  if (["action_accepted", "match_completed", "match_terminated", "match_paused", "match_resumed", "turn_started", "agent_suspended"].includes(ev.type)) {
+  if (["action_accepted", "match_completed", "match_terminated", "match_paused", "match_resumed", "turn_started", "agent_suspended", "match_created", "match_started", "match_reset"].includes(ev.type)) {
     refreshLight();
+    // v0.8.3 (Defect D): lifecycle events also refresh the selector labels
+    if (window.__ccMatchOptionsRefresh) window.__ccMatchOptionsRefresh();
   }
 }
 

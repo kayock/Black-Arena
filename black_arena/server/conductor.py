@@ -157,6 +157,66 @@ class MatchRunner:
             except ScenarioError as e:
                 return {"error": f"scenario/roster invalid: {e}"}
 
+            # v0.8.3: the operator-requested seed is authoritative. The scenario
+            # definition's builtin seed is only a creation-time default; without
+            # this line the engine silently played the scenario's seed (e.g.
+            # escape_coldroom's 4320) while the match record showed the
+            # requested one (42) — the reported seed discrepancy.
+            try:
+                self.effective_doc["seed"] = int(match["seed"])
+            except (TypeError, ValueError):
+                return {"error": f"match seed invalid: {match['seed']!r}"}
+
+            # v0.8.3 fail-safe: a match created from a validated configuration
+            # must start with exactly that configuration. If the actual
+            # initialized bindings differ from the validated snapshot, refuse
+            # rather than begin an unintended competition. The validated
+            # snapshot lists every agent's binding per side; comparison is
+            # per-agent and pins only the fields the operator explicitly set
+            # (resolution may fill endpoint/model from the agent template and
+            # may generate agent ids — those are not drift).
+            mcfg = match.get("config") or {}
+            validated = mcfg.get("validated_config") if isinstance(mcfg, dict) else None
+            if validated:
+                actual = {}
+                for team, side in (match.get("roster") or {}).items():
+                    if not isinstance(side, dict):
+                        continue
+                    actual[team] = [
+                        {"id": a.get("id"),
+                         "endpoint_id": a.get("endpoint_id"),
+                         "model": a.get("model"),
+                         "template_id": a.get("template_id"),
+                         "human": bool(a.get("human")),
+                         "participant_id": a.get("participant_id"),
+                         "budget": a.get("budget")}
+                        for a in (side.get("agents") or [])]
+
+                def _agent_drift(va, aa) -> bool:
+                    for f in ("endpoint_id", "model", "template_id", "budget"):
+                        if va.get(f) and aa.get(f) != va.get(f):
+                            return True
+                    if bool(va.get("human")) != bool(aa.get("human")):
+                        return True
+                    if va.get("participant_id") and \
+                            aa.get("participant_id") != va.get("participant_id"):
+                        return True
+                    return False
+
+                drift = []
+                for team, v_agents in (validated.get("roster") or {}).items():
+                    a_agents = actual.get(team) or []
+                    if len(v_agents) != len(a_agents) \
+                            or any(_agent_drift(va, aa)
+                                   for va, aa in zip(v_agents, a_agents)):
+                        drift.append(team)
+                if drift or validated.get("scenario_id") != self.effective_doc["id"] \
+                        or validated.get("seed") not in (None, int(match["seed"])):
+                    return {"error": "configuration integrity failure: the initialized "
+                                     "competition differs from its validated configuration "
+                                     f"(drifted sides: {', '.join(drift) or 'scenario/seed'}) "
+                                     "— failing safe instead of starting an unintended match"}
+
             mode_spec = modes.MODES.get(self.effective_doc["mode"])
             self.constitution = dict(mode_spec.default_constitution)
             self.constitution.update(self.effective_doc.get("constitution") or {})
@@ -228,6 +288,34 @@ class MatchRunner:
                     "scenario": self.effective_doc["id"], "mode": self.effective_doc["mode"],
                     "seed": self.effective_doc["seed"], "kind": match.get("kind", "live"),
                     "state_hash": initial_hash})
+                # v0.8.3: competition provenance — the Witness records the
+                # requested configuration, the validated configuration, and the
+                # actual initialized configuration, so a replay can prove the
+                # competition executed with its validated settings.
+                requested = mcfg.get("requested_config") if isinstance(mcfg, dict) else None
+                # dedicated event type: replay re-applies world_events through the
+                # reducer, and provenance is bookkeeping, not arena state
+                self.recorder.emit("competition_provenance", "system", 0, {
+                    "kind": "competition_provenance",
+                    "execution_mode": mcfg.get("execution_mode", "unspecified")
+                    if isinstance(mcfg, dict) else "unspecified",
+                    "requested_config": requested,
+                    "validated_config": mcfg.get("validated_config")
+                    if isinstance(mcfg, dict) else None,
+                    "preflight_fingerprint": mcfg.get("preflight_fingerprint", "")
+                    if isinstance(mcfg, dict) else "",
+                    "requested_seed": mcfg.get("requested_seed", match["seed"])
+                    if isinstance(mcfg, dict) else match["seed"],
+                    "effective_seed": self.effective_doc["seed"],
+                    "seed_matches_requested": int(match["seed"]) == self.effective_doc["seed"],
+                    "actual_bindings": {
+                        team: {"endpoint_id": a.get("endpoint_id"), "model": a.get("model"),
+                               "template_id": a.get("template_id"),
+                               "endpoint_kind": a.get("endpoint_kind")}
+                        for team, side in (match.get("roster") or {}).items()
+                        if isinstance(side, dict)
+                        for a in (side.get("agents") or [])[:1]},
+                })
                 self.state.phase = "running"
                 self.db.update_match(self.match_id, {
                     "status": "running", "started_at": now_iso(),

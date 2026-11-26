@@ -104,8 +104,11 @@ def replay_match(db, match_id: str, include_states: bool = True) -> dict:
             if not accepted:
                 mismatches.append({"seq": ev["seq"], "reason": f"recorded accepted action now rejects: {err}"})
         elif et == E_WORLD_EVENT:
-            state, _ = Reducer.apply_world_event(state, payload.get("kind", "scenery"),
-                                                 payload.get("data") or {})
+            # v0.8.3: tolerate unknown world-event kinds — the reducer signals
+            # them with extra elements; replay only needs the state
+            res = Reducer.apply_world_event(state, payload.get("kind", "scenery"),
+                                            payload.get("data") or {})
+            state = res[0]
         elif et in ("match_completed", "match_terminated"):
             # apply recorded match-end metadata so the rebuilt state matches the
             # state the conductor hashed at completion time

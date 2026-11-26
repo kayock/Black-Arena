@@ -557,11 +557,62 @@ def _match_list(ctx, rest, query, body):
 
 @_or400
 def _match_create(ctx, rest, query, body):
+    # v0.8.3: validate the competition configuration BEFORE resolving the
+    # roster. Execution modes are enforced here (not just in the frontend):
+    # a competition advertised as live can never silently run fixtures, and
+    # fixture participants require an explicitly selected mode.
+    from .integrity import validate_competition_config, competition_fingerprint, \
+        participant_kind, is_fixture_endpoint, EXECUTION_MODES
     scenario_id = body.get("scenario_id")
     s = ctx.db.get_scenario(scenario_id or "")
     if not s:
         raise ApiError(404, f"scenario '{scenario_id}' not found")
-    roster = body.get("roster") or {}
+    raw_roster = body.get("roster") or {}
+
+    # classify participants from the RAW request roster
+    kinds = []
+    for team, side in raw_roster.items():
+        if not isinstance(side, dict):
+            continue
+        for a in (side.get("agents") or []):
+            ep = ctx.db.get_endpoint(a.get("endpoint_id") or "") if a.get("endpoint_id") else None
+            kinds.append(participant_kind(a, ep))
+
+    mode = body.get("execution_mode") or ""
+    val = None
+    deliberate = bool(body.get("execution_mode"))
+    # v0.8.3: a competition must never silently decide what kind it is when the
+    # kinds MIX or a human participates; those demand an explicit mode. An
+    # all-fixture roster is auto-recorded as "fixture" (honest provenance,
+    # legacy API compatibility); an all-live roster defaults to "live".
+    if kinds and ("fixture" in kinds or "human" in kinds) and not deliberate:
+        if "human" in kinds or ("live" in kinds and "fixture" in kinds):
+            raise ApiError(400,
+                           "mixed or human participation requires an explicitly selected "
+                           f"execution mode (one of: {', '.join(EXECUTION_MODES)}); "
+                           "a competition must never silently decide what kind it is")
+        mode = "fixture"
+    if not mode:
+        mode = "live" if kinds and all(k == "live" for k in kinds) else ""
+    if deliberate and kinds:
+        # full validation (live rejects fixtures, blank models rejected, roles
+        # checked against the scenario, budgets and seed sane)
+        val = validate_competition_config(ctx, {**body, "execution_mode": mode})
+        if not val["ready"]:
+            detail = "; ".join(c["detail"] for c in val["checks"] if not c["ok"])[:400]
+            raise ApiError(400, f"competition configuration invalid: {detail}")
+        fp = body.get("preflight_fingerprint")
+        if fp and fp != val["fingerprint"]:
+            raise ApiError(409,
+                           "stale preflight validation: the submitted configuration no "
+                           "longer matches the validated configuration fingerprint — "
+                           "rerun preflight on the current settings")
+        if mode == "live" and not fp:
+            raise ApiError(409,
+                           "live competitions require a successful preflight of this exact "
+                           "configuration (missing preflight fingerprint)")
+
+    roster = raw_roster
     resolved = _resolve_roster(ctx, s, roster)
     if not any((side.get("agents") or []) for side in resolved.values()):
         raise ApiError(400, "roster has no agents; compose teams in the Team Builder first")
@@ -577,6 +628,16 @@ def _match_create(ctx, rest, query, body):
         raise ApiError(400, f"seed must be an integer, got {seed!r}")
     eff_doc = dict(doc)
     eff_doc["seed"] = seed
+    # v0.8.3: persist the execution classification chain — requested config,
+    # validated config (preflight snapshot), and the actual initialized config.
+    cfg = dict(body.get("config") or {})
+    cfg["execution_mode"] = mode or cfg.get("execution_mode") or (
+        "live" if kinds and all(k == "live" for k in kinds) else "unspecified")
+    if body.get("preflight_fingerprint"):
+        cfg["preflight_fingerprint"] = body["preflight_fingerprint"]
+        cfg["validated_config"] = (val or {}).get("config")
+        cfg["requested_config"] = (val or {}).get("config")
+    cfg["requested_seed"] = seed
     ctx.db.create_match({
         "id": mid,
         "title": (body.get("title") or f"{s['name']} — {now_iso()[:16]}")[:160],
@@ -587,7 +648,7 @@ def _match_create(ctx, rest, query, body):
         "parent_match_id": body.get("parent_match_id", ""),
         "status": "created",
         "roster": resolved,
-        "config": body.get("config") or {},
+        "config": cfg,
         "final_state": "", "state_hash": "", "winner": "",
         "created_at": now_iso(), "started_at": "", "finished_at": "",
     })
@@ -641,6 +702,7 @@ def _resolve_roster(ctx, scenario, roster) -> dict:
                 "memory": ent.get("memory") or tdef.get("memory") or {},
                 "cognition": ent.get("cognition") or tdef.get("cognition") or {},
                 "remote": ent.get("remote"),
+                "human": bool(ent.get("human") or tdef.get("human") or False),
                 "participant_id": ent.get("participant_id"),
                 "external_agent": ent.get("external_agent"),
                 "participant_timeout_s": ent.get("participant_timeout_s"),
@@ -2369,9 +2431,23 @@ def _match_classification(ctx, mid):
           "classification_event": any(e["type"] == "world_event"
                                       and e["payload"].get("kind") == "execution_classification"
                                       for e in events)}
+    cfg = row.get("config") or {}
+    if isinstance(cfg, str):
+        try:
+            cfg = json.loads(cfg or "{}")
+        except Exception:
+            cfg = {}
     return {"match_id": mid, "classification": prov["classification"],
             "verification": prov["verification"], "agents": prov["agents"],
-            "note": prov["note"], "evidence": ev}
+            "note": prov["note"], "evidence": ev,
+            # v0.8.3: configuration-integrity chain — requested vs validated vs
+            # actual, plus both seed values (requested and engine-effective)
+            "execution_mode": cfg.get("execution_mode", "unspecified"),
+            "requested_seed": cfg.get("requested_seed", row.get("seed")),
+            "effective_seed": row.get("seed"),
+            "preflight_fingerprint": cfg.get("preflight_fingerprint", ""),
+            "validated_config": cfg.get("validated_config"),
+            "requested_config": cfg.get("requested_config")}
 
 
 @route("GET", "matches", 2)
@@ -2387,48 +2463,63 @@ def _match_provenance_v08(ctx, rest, query, body):
 
 @route("POST", "preflight", 0)
 def _preflight(ctx, rest, query, body):
-    """First-competition readiness check: endpoints, models, scenario,
-    participants, telemetry — everything needed before a genuine match."""
-    checks = []
-    ep_ids = body.get("endpoint_ids") or []
-    for eid in ep_ids:
-        ep = ctx.db.get_endpoint(eid)
-        if not ep:
-            checks.append({"check": f"endpoint {eid}", "ok": False,
-                           "detail": "not registered"})
-            continue
-        if (ep.get("kind") or "").startswith("mock") or ep.get("fixture") \
-                or "fixture" in (ep.get("name") or "").lower() \
-                or "mock" in (ep.get("name") or "").lower():
-            checks.append({"check": f"endpoint {ep['name']}", "ok": True,
-                           "detail": "MOCK INFERENCE FIXTURE — usable, but matches "
-                                     "will carry a fixture badge and are excluded "
-                                     "from real-inference rankings"})
-            continue
-        try:
-            from ..adapters.base import get_adapter, AdapterError
-            ad = get_adapter(ep["kind"])
-            r = ad.list_models(ep) if hasattr(ad, "list_models") else None
-            models = r if isinstance(r, list) else None
-            checks.append({"check": f"endpoint {ep['name']}", "ok": True,
-                           "detail": "reachable",
-                           "models": models or "discovery unavailable"})
-        except Exception as e:
-            checks.append({"check": f"endpoint {ep['name']}", "ok": False,
-                           "detail": str(e)[:160]})
-    scen = ctx.db.get_scenario(body.get("scenario_id") or "")
-    checks.append({"check": "scenario", "ok": bool(scen),
-                   "detail": scen["id"] if scen else "unknown scenario id"})
-    for pid in body.get("participant_ids") or []:
-        p = ctx.db.get_participant(pid)
-        checks.append({"check": f"participant {pid}",
-                       "ok": bool(p and p.get("contact_url")),
-                       "detail": "registered with contact URL" if p and p.get("contact_url")
-                       else "missing contact URL — no observations can be delivered"})
-    if body.get("energy"):
-        checks.append({"check": "energy telemetry", "ok": True,
-                       "detail": "configured — session will record measured/unavailable honestly"})
-    ok = all(c["ok"] for c in checks)
-    return 200, {"ready": ok, "checks": checks,
-                 "note": "mock-fixture endpoints are usable but matches will carry "
-                         "a fixture badge and are excluded from real-inference rankings"}
+    """First-competition readiness check (v0.8.3): validates the COMPLETE
+    competition configuration — execution mode, endpoints, models, roles,
+    scenario compatibility, seed and budgets — and returns an immutable
+    configuration fingerprint. Starting a competition must present this
+    fingerprint; any setting change invalidates it."""
+    from .integrity import validate_competition_config, is_fixture_endpoint
+    # Legacy shape (endpoint_ids only) still validates reachability/fixture status.
+    if body.get("endpoint_ids") and not body.get("roster"):
+        checks = []
+        for eid in body.get("endpoint_ids") or []:
+            ep = ctx.db.get_endpoint(eid)
+            if not ep:
+                checks.append({"check": f"endpoint {eid}", "ok": False,
+                               "detail": "not registered"})
+                continue
+            if is_fixture_endpoint(ep):
+                checks.append({"check": f"endpoint {ep['name']}", "ok": True,
+                               "detail": "MOCK INFERENCE FIXTURE — usable, but matches "
+                                         "will carry a fixture badge and are excluded "
+                                         "from real-inference rankings"})
+                continue
+            try:
+                from ..adapters.base import get_adapter, AdapterError
+                ad = get_adapter(ep["kind"])
+                r = ad.list_models(ep) if hasattr(ad, "list_models") else None
+                models = r if isinstance(r, list) else None
+                checks.append({"check": f"endpoint {ep['name']}", "ok": True,
+                               "detail": "reachable",
+                               "models": models or "discovery unavailable"})
+            except Exception as e:
+                checks.append({"check": f"endpoint {ep['name']}", "ok": False,
+                               "detail": str(e)[:160]})
+        scen = ctx.db.get_scenario(body.get("scenario_id") or "")
+        checks.append({"check": "scenario", "ok": bool(scen),
+                       "detail": scen["id"] if scen else "unknown scenario id"})
+        for pid in body.get("participant_ids") or []:
+            p = ctx.db.get_participant(pid)
+            checks.append({"check": f"participant {pid}",
+                           "ok": bool(p and p.get("contact_url")),
+                           "detail": "registered with contact URL" if p and p.get("contact_url")
+                           else "missing contact URL — no observations can be delivered"})
+        if body.get("energy"):
+            checks.append({"check": "energy telemetry", "ok": True,
+                           "detail": "configured — session will record measured/unavailable honestly"})
+        ok = all(c["ok"] for c in checks)
+        return 200, {"ready": ok, "checks": checks,
+                     "note": "mock-fixture endpoints are usable but matches will carry "
+                             "a fixture badge and are excluded from real-inference rankings"}
+
+    # v0.8.3 full-configuration validation
+    val = validate_competition_config(ctx, body)
+    note = ("LIVE AI COMPETITION — every participant must be a real inference "
+            "endpoint with an explicit model identifier"
+            if body.get("execution_mode") == "live" else
+            "fixture competitions remain available but must be selected deliberately "
+            "and stay labeled as fixtures")
+    return 200, {"ready": val["ready"], "checks": val["checks"],
+                 "config": val["config"], "fingerprint": val["fingerprint"],
+                 "classification": val["classification"],
+                 "note": note}

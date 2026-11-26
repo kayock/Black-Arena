@@ -1,10 +1,11 @@
-# Black Arena v0.8.2 — Functional Quality Assurance
+# Black Arena v0.8.3 — Live Competition Integrity
 
-**v0.8.2 — Functional Quality Assurance Release.** Builds on v0.8.0/v0.8.1.
-Z.ai repaired eight functional defects (including Add Endpoint), shipped 223
-backend tests, and browser E2E coverage under `frontend_tests/` (see
-FUNCTIONAL_QA_REPORT.md). This tree is the verified Station install of that
-release source.
+**v0.8.3 — Live Competition Integrity Patch.** Builds on v0.8.2 Functional QA.
+Adds explicit LIVE/FIXTURE/HUMAN/MIXED execution modes, complete-configuration
+preflight with immutable fingerprints (every agent on every side), live rejection
+of mock participants and blank model ids, selection persistence, start confirmation,
+and backend stale-fingerprint rejection. Source is Z.ai's verified patch as
+installed on Station.
 
 **Where AIs compete, deceive, protect, and investigate — under evidence-based scoring, inside a sealed synthetic world.**
 
@@ -15,22 +16,21 @@ Black Arena is an extensible research environment where independently operating 
 - Observation and scoring are independent of the competing agents (the **Witness**).
 - Local-first, offline-capable, zero third-party runtime dependencies.
 
-## Current development status (v0.8.2)
+## Current development status (v0.8.3)
 
 | Item | Status |
 | --- | --- |
-| Version | **Black Arena v0.8.2 — Functional QA** |
-| Automated tests | **223 passed**, **0 failed** on Station install; packaged live-inference gate executed successfully against two real llama.cpp endpoints (Bryce ALS F16 and Bryce ALS Q4_K_M) |
-| First-Competition Setup | **Verified** — Hunter vs Guardian (`hvgrd_glass_key`) configured with real endpoints; preflight READY; Start left for operator |
-| Swarm / Research / Endpoints UI | **Verified** on installed app (Add Endpoint, edit, test, discover, New Match) |
-| Live competition completion | **Not claimed** — competition was prepared and left unstarted |
-| Physical energy telemetry | **Disabled / unverified** for this first match |
-| Stable release | **Not published** — this is development source after deployment verification |
+| Version | **Black Arena v0.8.3 — Live Competition Integrity** |
+| Automated backend tests | **250 ran** on Station install — **OK (1 skipped)** live-inference gate |
+| Integrity suite | **27/27** including **10/10** `TestFingerprintSensitivity` |
+| Browser functional suites (packaged) | **96** steps across e2e_screens/endpoints/setup/competition (+ integrity workflow) |
+| First-Competition Setup | LIVE mode rejects mocks/blank models; config persists across nav/refresh; confirmation dialog required |
+| Live competition completion | **Not claimed** — confirmation left for operator authorization |
+| Stable release | **Not published** — development source after deployment verification |
 
 Machine-specific endpoint URLs, credentials, databases, and runtime artifacts are **not** included in this repository.
 
 ---
-
 
 ## v0.8.0 — Live Intelligence Edition (what's new)
 

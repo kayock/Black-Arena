@@ -1,4 +1,22 @@
-# Black Arena v0.8.2 — TEST_REPORT
+# Black Arena v0.8.3 — TEST_REPORT
+
+## v0.8.3 Live Competition Integrity additions
+- tests/test_v083_integrity.py — 17/17 PASS: execution-mode enforcement, live
+  rejects fixtures, blank/unknown model rejection, stale-fingerprint rejection
+  (409), live-without-preflight rejection, requested-vs-effective seed
+  integrity (42 plays as 42 on escape_coldroom, builtin 4320 only as default),
+  provenance event + fields, invalid-mode rejection.
+- frontend_tests/e2e_competition_integrity.sh — 33/33 PASS (30-step browser
+  workflow: gating without real endpoints, registration, selections,
+  persistence across navigation/refresh, invalidation, stale rejection,
+  live-with-mock rejection (frontend+backend), blank-model rejection,
+  fixture-mode workflow with confirmation, recorded config == validated
+  config, witness provenance, Command Center status, replay).
+- Existing suites re-run green: e2e_endpoints 6/6, e2e_setup_workflow 4/4,
+  e2e_competition_workflow 9/9, e2e_screens 44/44 (updated for the
+  confirmation-modal flow and execution-mode selection).
+
+
 
 ## Frontend functional (browser-driven, this release)
 - e2e_endpoints.sh 6/6 · e2e_screens.sh 44/44 · e2e_setup_workflow.sh 4/4 · e2e_competition_workflow.sh 9/9 (fixture-labeled) — all PASS.

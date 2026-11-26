@@ -1,0 +1,304 @@
+# v0.8.3 Live Competition Integrity: execution modes, validated-configuration
+# binding, and live-versus-fixture enforcement.
+#
+# Shared by /api/preflight and POST /api/matches so the frontend cannot grant
+# itself a live competition the backend would refuse, and a competition can
+# never be created from a configuration other than the one that was validated.
+
+from ..util.jsonutil import canonical_hash
+
+EXECUTION_MODES = ("live", "fixture", "human", "mixed")
+
+
+def is_fixture_endpoint(ep) -> bool:
+    """An endpoint is a fixture if it declares itself one or is the builtin mock."""
+    if not ep:
+        return True
+    kind = (ep.get("kind") or "").lower()
+    name = (ep.get("name") or "").lower()
+    return bool(ep.get("fixture") or kind == "mock"
+                or "mock" in kind or "fixture" in kind
+                or "mock" in name or "fixture" in name)
+
+
+def is_human_agent(agent_entry) -> bool:
+    return bool(agent_entry.get("human"))
+
+
+def participant_kind(agent_entry, ep) -> str:
+    """Classify one roster entry: human / fixture / live."""
+    if is_human_agent(agent_entry) or (ep or {}).get("kind") == "human":
+        return "human"
+    return "fixture" if is_fixture_endpoint(ep) else "live"
+
+
+def _side_agents(side) -> list:
+    """Normalize a roster side into its list of agent entries.
+
+    Accepts all three shapes so the fingerprint can never silently hash the
+    wrong level: the raw request shape ({"agents": [ {...}, ... ]}) — which is
+    what callers actually send, the per-participant fields living inside the
+    agents list; the pre-normalized validated shape where roster[team] is
+    already a LIST of agent dicts; and the older flat per-agent dict."""
+    if isinstance(side, list):
+        return [a if isinstance(a, dict) else {} for a in side]
+    if not isinstance(side, dict):
+        return []
+    agents = side.get("agents")
+    if isinstance(agents, list):
+        return [a if isinstance(a, dict) else {} for a in agents]
+    if any(side.get(k) is not None for k in ("endpoint_id", "model", "template_id")):
+        return [side]
+    return []
+
+
+def competition_fingerprint(config: dict) -> str:
+    """Stable fingerprint of the competition-relevant configuration.
+
+    Everything the operator selected and everything preflight validated feeds
+    this hash: execution mode, scenario, seed, global and per-agent budgets,
+    energy, and — for EVERY agent on EVERY side — the endpoint, model, role
+    template and participant identity. Roster sides are accepted in either
+    shape: the raw request shape ({"agents": [ … ]}) or the pre-normalized
+    validated shape (a flat per-agent dict). A match creation request carries
+    the fingerprint it was validated under; a mismatch proves the
+    configuration drifted after preflight (stale preflight) and the request
+    is rejected."""
+    core = {
+        "execution_mode": config.get("execution_mode"),
+        "scenario_id": config.get("scenario_id"),
+        "seed": config.get("seed"),
+        "budget": config.get("budget"),
+        "energy": config.get("energy"),
+        "roster": {
+            team: [
+                {
+                    "id": a.get("id"),
+                    "endpoint_id": a.get("endpoint_id"),
+                    "model": a.get("model"),
+                    "template_id": a.get("template_id"),
+                    "human": bool(a.get("human")),
+                    "participant_id": a.get("participant_id"),
+                    "budget": a.get("budget"),
+                }
+                for a in _side_agents(side)
+            ]
+            for team, side in (config.get("roster") or {}).items()
+        },
+    }
+    return canonical_hash(core)
+
+
+def _validate_side(ctx, team, side, mode, checks, scen, scenario_roles):
+    """Validate one roster side. Returns (ok, participant classification)."""
+    ok = True
+    agents = side.get("agents") or []
+    if not agents:
+        checks.append({"check": f"{team} participants", "ok": False,
+                       "detail": "no agent configured — select an endpoint, model and role"})
+        return False, []
+    kinds = []
+    for a in agents:
+        aid = a.get("id") or team
+        ep = ctx.db.get_endpoint(a.get("endpoint_id") or "") if a.get("endpoint_id") else None
+        if not ep:
+            checks.append({"check": f"{team} endpoint ({aid})", "ok": False,
+                           "detail": f"endpoint '{a.get('endpoint_id')}' not registered "
+                                     f"— it may have been deleted; reselect it, do not fall back silently"})
+            ok = False
+            kinds.append("missing")
+            continue
+        kind = participant_kind(a, ep)
+        kinds.append(kind)
+        if kind == "live":
+            model = (a.get("model") or "").strip()
+            if not model:
+                checks.append({"check": f"{team} model ({aid})", "ok": False,
+                               "detail": "blank model identifier — a live competitor needs an "
+                                         "actual model id; discover or type one explicitly"})
+                ok = False
+            elif _model_not_in_endpoint(ep, model):
+                checks.append({"check": f"{team} model ({aid})", "ok": False,
+                               "detail": f"model '{model}' is not offered by endpoint "
+                                         f"'{ep.get('name')}' — verify discovery or correct the id"})
+                ok = False
+            else:
+                # reachability for live participants
+                try:
+                    from ..adapters.base import get_adapter
+                    ad = get_adapter(ep["kind"])
+                    if hasattr(ad, "discover"):
+                        ad.discover(ep)
+                    checks.append({"check": f"{team} endpoint ({ep.get('name')})",
+                                   "ok": True, "detail": "reachable, real inference endpoint",
+                                   "verified": True})
+                except Exception as e:
+                    checks.append({"check": f"{team} endpoint ({ep.get('name')})", "ok": False,
+                                   "detail": f"unreachable: {str(e)[:120]}"})
+                    ok = False
+        elif kind == "fixture":
+            if mode == "live":
+                checks.append({"check": f"{team} endpoint ({ep.get('name')})", "ok": False,
+                               "detail": "MOCK/FIXTURE endpoint selected for a LIVE AI "
+                                         "competition — choose a real inference endpoint or "
+                                         "switch execution mode to Fixture Testing"})
+                ok = False
+            else:
+                checks.append({"check": f"{team} endpoint ({ep.get('name')})", "ok": True,
+                               "detail": "MOCK INFERENCE FIXTURE — labeled testing fixture, "
+                                         "never real inference"})
+        else:  # human
+            if mode not in ("human", "mixed"):
+                checks.append({"check": f"{team} participant ({aid})", "ok": False,
+                               "detail": "human participant requires execution mode "
+                                         "'human' or 'mixed'"})
+                ok = False
+            else:
+                checks.append({"check": f"{team} participant ({aid})", "ok": True,
+                               "detail": "human participant"})
+        # role template exists?
+        t = ctx.db.get_agent(a.get("template_id") or "") if a.get("template_id") else None
+        if a.get("template_id") and not t:
+            checks.append({"check": f"{team} role ({aid})", "ok": False,
+                           "detail": f"agent template '{a.get('template_id')}' not found"})
+            ok = False
+        elif t and scen is not None:
+            # v0.8.3: roles are roster fiction — the mode defines win conditions
+            # and roster agents REPLACE scenario agents of their team, so a
+            # template role outside the scenario's own cast is a labeled note,
+            # not a rejection (the Hunter-vs-Guardian preset intentionally fields
+            # hunter/guardian templates onto hvgrd scenarios). Hard errors remain
+            # for missing templates, missing endpoints, and live/fixture rules.
+            rid = (t.get("definition") or {}).get("role", t.get("role_id") or "")
+            if scenario_roles and rid and rid not in scenario_roles:
+                checks.append({"check": f"{team} role ({aid})", "ok": True,
+                               "detail": f"role '{rid}' is not part of scenario "
+                                         f"'{scen['id']}' cast ({', '.join(sorted(scenario_roles))}) "
+                                         "— roster substitution applies; verify this is intended"})
+    return ok, kinds
+
+
+def _model_not_in_endpoint(ep, model: str) -> bool:
+    """True when the endpoint supports discovery and the model is absent.
+    Providers without discovery never fail here (manual ids are preserved)."""
+    try:
+        from ..adapters.base import get_adapter
+        ad = get_adapter(ep["kind"])
+        if not hasattr(ad, "discover"):
+            return False
+        r = ad.discover(ep)
+        models = r if isinstance(r, list) else None
+        if not models:
+            return False
+        ids = {m.get("id") for m in models if isinstance(m, dict) and m.get("id")}
+        ids |= {m.get("name") for m in models if isinstance(m, dict) and m.get("name")}
+        ids |= {m for m in models if isinstance(m, str)}
+        return bool(ids) and model not in ids
+    except Exception:
+        return False  # unreachable endpoints are reported by the reachability check
+
+
+def _scenario_role_requirements(scen) -> set:
+    """Roles the scenario expects, from its agents' role fields (if any)."""
+    roles = set()
+    for a in (scen["definition"].get("agents") or []):
+        r = (a.get("role") or "").lower()
+        if r and r != "wildcard":
+            roles.add(r)
+    return roles
+
+
+def validate_competition_config(ctx, body: dict) -> dict:
+    """Validate a full competition configuration.
+
+    Returns a result dict with ready/checks/config/fingerprint/classification.
+    Used by /api/preflight (validate only) and POST /api/matches (enforce)."""
+    checks = []
+
+    mode = body.get("execution_mode") or ""
+    if mode not in EXECUTION_MODES:
+        checks.append({"check": "execution mode", "ok": False,
+                       "detail": f"must be one of {', '.join(EXECUTION_MODES)} — "
+                                 "explicitly choose Live AI Competition, Fixture Testing, "
+                                 "Human Participation or Mixed"})
+        return {"ready": False, "checks": checks, "config": None,
+                "fingerprint": None, "classification": None}
+
+    scen = ctx.db.get_scenario(body.get("scenario_id") or "")
+    checks.append({"check": "scenario", "ok": bool(scen),
+                   "detail": scen["id"] if scen else "unknown scenario id"})
+    scen_roles = _scenario_role_requirements(scen) if scen else set()
+
+    roster = body.get("roster") or {}
+    sides = {}
+    all_kinds = []
+    for team in ("purple", "orange"):
+        ok, kinds = _validate_side(ctx, team, roster.get(team) or {}, mode,
+                                   checks, scen, scen_roles)
+        all_kinds.extend(kinds)
+        sides[team] = ok
+
+    # seed / budgets: validated when provided. The deliberate setup path
+    # (explicit execution_mode) must supply both; legacy callers may omit them
+    # and fall back to scenario defaults.
+    deliberate = mode is not None and body.get("execution_mode") in EXECUTION_MODES
+    seed = body.get("seed")
+    if seed is not None or deliberate:
+        try:
+            seed = int(seed)
+            assert 0 <= seed < 2 ** 31
+        except (TypeError, ValueError, AssertionError):
+            checks.append({"check": "seed", "ok": False,
+                           "detail": f"seed must be an integer in [0, 2^31), got {seed!r}"})
+    budget = body.get("budget") or {}
+    for k in ("actions", "tokens"):
+        v = budget.get(k)
+        if (v is not None or deliberate) and (not isinstance(v, int) or v <= 0):
+            checks.append({"check": f"budget {k}", "ok": False,
+                           "detail": f"must be a positive integer, got {v!r}"})
+
+    energy = bool(body.get("energy"))
+    checks.append({"check": "energy telemetry", "ok": True,
+                   "detail": "requested — reports measured/unavailable honestly"
+                   if energy else "disabled — observatory will report UNAVAILABLE honestly"})
+
+    # execution classification
+    live_n, fix_n, hum_n = (all_kinds.count("live"), all_kinds.count("fixture"),
+                            all_kinds.count("human"))
+    if mode == "live":
+        classification = "live_inference"
+    elif mode == "fixture":
+        classification = "mock_inference_fixture"
+    elif mode == "human":
+        classification = "human_participation"
+    else:
+        classification = "mixed_competition"
+    checks.append({"check": "execution classification", "ok": True,
+                   "detail": f"{classification} ({live_n} live / {fix_n} fixture / {hum_n} human)"})
+
+    config = {
+        "execution_mode": mode,
+        "scenario_id": body.get("scenario_id"),
+        "seed": seed if isinstance(seed, int) else None,
+        "budget": {"actions": budget.get("actions"), "tokens": budget.get("tokens")},
+        "energy": energy,
+        "roster": {
+            team: [
+                {
+                    "id": a.get("id"),
+                    "endpoint_id": a.get("endpoint_id", ""),
+                    "model": a.get("model", ""),
+                    "template_id": a.get("template_id", ""),
+                    "human": bool(a.get("human")),
+                    "participant_id": a.get("participant_id"),
+                    "budget": a.get("budget"),
+                }
+                for a in ((roster.get(team) or {}).get("agents") or [])
+            ] for team in ("purple", "orange")
+        },
+    }
+    ready = all(c["ok"] for c in checks) and sides.get("purple") and sides.get("orange") \
+        and (isinstance(seed, int) or (seed is None and not deliberate))
+    return {"ready": bool(ready), "checks": checks, "config": config,
+            "fingerprint": competition_fingerprint(config),
+            "classification": classification}

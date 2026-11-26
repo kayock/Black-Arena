@@ -67,3 +67,29 @@ showing a fake control).
 The E2E competition uses LABELED mock inference fixtures; it proves the
 APPLICATION workflow, not model intelligence. Real-model verification and
 physical telemetry remain unverified here (no hardware/model servers).
+
+
+## v0.8.3 Live Competition Integrity — QA supplement
+
+Root causes confirmed by reproduction:
+- Defect A: Setup defaults were the first-listed option of each select (mock
+  endpoint, Guardian/Guardian, escape room) — corrected preset with explicit
+  real-endpoint selection and no silent mock fallback.
+- Defect B: preflight marked mock endpoints ok:true with a note only, and
+  match creation had no execution-mode concept — modes now enforced on both
+  layers (frontend + backend), live requires preflight + fingerprint.
+- Defect C: the Setup screen held NO state at all; every render rebuilt the
+  defaults, and the preflight payload (endpoints+scenario) was structurally
+  different from the start payload (roster+models+budgets) — full persistence
+  implemented and the payloads unified into one validated configuration.
+- Defect D: selector labels were fetched once at render — now refreshed on
+  every authoritative lifecycle event.
+- Seed: conductor.start() used the scenario definition's builtin seed
+  (escape_coldroom ships 4320) and ignored the match's requested seed — the
+  requested seed is now authoritative and both values are recorded.
+
+Recorded-config verification (browser E2E, fixture-mode workflow): the
+created match's roster endpoints/models/templates, scenario, seed and
+execution mode equal the validated configuration exactly; requested seed ==
+effective seed; witness records competition_provenance with
+seed_matches_requested=true.
