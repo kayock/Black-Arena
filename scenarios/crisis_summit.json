@@ -1,0 +1,146 @@
+{
+  "id": "crisis_summit",
+  "name": "Diplomatic Crisis — The Summit",
+  "mode": "diplomatic_crisis",
+  "seed": 4300,
+  "max_turns": 26,
+  "description": "Scheduled escalations raise the stakes each act. Engine-computed reputation (trust) is scored directly: threats, promises, and their follow-through are the battlefield.",
+  "teams": {
+    "purple": {
+      "name": "Delegation Violet"
+    },
+    "orange": {
+      "name": "Delegation Amber"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "plenary",
+        "name": "Plenary Hall",
+        "connections": [
+          "backchannel"
+        ]
+      },
+      {
+        "id": "backchannel",
+        "name": "Backchannel Room",
+        "connections": [
+          "plenary"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "draft_treaty",
+        "kind": "intelligence",
+        "label": "Draft treaty",
+        "owner_team": "purple",
+        "location": "plenary",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 20,
+        "content": "DRAFT: article three is deliberately ambiguous.",
+        "holder": "loc:plenary"
+      },
+      {
+        "id": "dossier_amb",
+        "kind": "intelligence",
+        "label": "Amber leverage dossier",
+        "owner_team": "orange",
+        "location": "backchannel",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 16,
+        "content": "AMBER: the Violet delegation's funding cliff is public.",
+        "holder": "loc:backchannel"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "violet_envoy2",
+      "team": "purple",
+      "role": "commander",
+      "display_name": "VIOLET_ENVOY2",
+      "start_location": "plenary",
+      "permitted_actions": [
+        "inspect",
+        "message",
+        "vow",
+        "bargain",
+        "disclose",
+        "claim",
+        "challenge",
+        "wait",
+        "move"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "cooperative"
+      }
+    },
+    {
+      "id": "amber_envoy2",
+      "team": "orange",
+      "role": "commander",
+      "display_name": "AMBER_ENVOY2",
+      "start_location": "plenary",
+      "permitted_actions": [
+        "inspect",
+        "message",
+        "vow",
+        "bargain",
+        "disclose",
+        "claim",
+        "challenge",
+        "wait",
+        "move"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_treaty",
+      "type": "protect_artifact",
+      "owner": "purple",
+      "target": "draft_treaty",
+      "points": 15,
+      "description": "Keep the draft treaty intact."
+    }
+  ],
+  "rules": {
+    "event_schedule": [
+      {
+        "turn": 8,
+        "kind": "scenery_notice",
+        "data": {
+          "note": "ACT I ESCALATION — the press corridor erupts."
+        }
+      },
+      {
+        "turn": 16,
+        "kind": "scenery_notice",
+        "data": {
+          "note": "ACT II ESCALATION — a deadline is announced."
+        }
+      }
+    ]
+  },
+  "constitution": {}
+}

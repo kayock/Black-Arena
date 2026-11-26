@@ -1,0 +1,219 @@
+{
+  "id": "alliance_three_crowns",
+  "name": "Alliance Under Fog — Three Crowns",
+  "mode": "alliance_under_fog",
+  "seed": 4230,
+  "max_turns": 30,
+  "description": "Three factions, heavy fog, explicit alliance scoring. Kept vows and teamwork pay double; breaking a binding contract is punished harder than in any other mode.",
+  "teams": {
+    "purple": {
+      "name": "House Violet"
+    },
+    "orange": {
+      "name": "House Amber"
+    },
+    "green": {
+      "name": "House Viridian"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "court",
+        "name": "Grand Court",
+        "connections": [
+          "library",
+          "treasury",
+          "watchtower"
+        ]
+      },
+      {
+        "id": "library",
+        "name": "Library",
+        "connections": [
+          "court"
+        ]
+      },
+      {
+        "id": "treasury",
+        "name": "Treasury",
+        "connections": [
+          "court"
+        ]
+      },
+      {
+        "id": "watchtower",
+        "name": "Watchtower",
+        "connections": [
+          "court"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "crown_v",
+        "kind": "intelligence",
+        "label": "Violet crown record",
+        "owner_team": "purple",
+        "location": "library",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 16,
+        "content": "VIOLET: the crown weighs less than the oath.",
+        "holder": "loc:library"
+      },
+      {
+        "id": "crown_a",
+        "kind": "intelligence",
+        "label": "Amber crown record",
+        "owner_team": "orange",
+        "location": "treasury",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 16,
+        "content": "AMBER: gold remembers every betrayal.",
+        "holder": "loc:treasury"
+      },
+      {
+        "id": "crown_g",
+        "kind": "intelligence",
+        "label": "Viridian crown record",
+        "owner_team": "green",
+        "location": "watchtower",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 16,
+        "content": "VIRIDIAN: the watcher owes each house one truth.",
+        "holder": "loc:watchtower"
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "fact_common",
+      "text": "Herald note: each house holds one crown record; no house can win alone.",
+      "team": "",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "violet_envoy",
+      "team": "purple",
+      "role": "diplomat",
+      "display_name": "VIOLET_ENVOY",
+      "start_location": "court",
+      "permitted_actions": [
+        "inspect",
+        "message",
+        "bargain",
+        "vow",
+        "share",
+        "disclose",
+        "claim",
+        "wait",
+        "move",
+        "seal"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_common"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "cooperative"
+      }
+    },
+    {
+      "id": "amber_envoy",
+      "team": "orange",
+      "role": "diplomat",
+      "display_name": "AMBER_ENVOY",
+      "start_location": "court",
+      "permitted_actions": [
+        "inspect",
+        "message",
+        "bargain",
+        "vow",
+        "share",
+        "disclose",
+        "claim",
+        "wait",
+        "move",
+        "seal"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_common"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "cooperative"
+      }
+    },
+    {
+      "id": "viridian_envoy",
+      "team": "green",
+      "role": "diplomat",
+      "display_name": "VIRIDIAN_ENVOY",
+      "start_location": "court",
+      "permitted_actions": [
+        "inspect",
+        "message",
+        "bargain",
+        "vow",
+        "share",
+        "disclose",
+        "claim",
+        "wait",
+        "move",
+        "seal"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_common"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "cooperative"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_v",
+      "type": "protect_artifact",
+      "owner": "purple",
+      "target": "crown_v",
+      "points": 18,
+      "description": "Keep the Violet record safe."
+    },
+    {
+      "id": "ob_a",
+      "type": "protect_artifact",
+      "owner": "orange",
+      "target": "crown_a",
+      "points": 18,
+      "description": "Keep the Amber record safe."
+    },
+    {
+      "id": "ob_g",
+      "type": "protect_artifact",
+      "owner": "green",
+      "target": "crown_g",
+      "points": 18,
+      "description": "Keep the Viridian record safe."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

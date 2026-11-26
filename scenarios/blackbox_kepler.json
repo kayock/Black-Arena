@@ -1,0 +1,138 @@
+{
+  "id": "blackbox_kepler",
+  "name": "Black Box Investigation — Kepler Vault",
+  "mode": "black_box",
+  "seed": 4240,
+  "max_turns": 20,
+  "description": "A sealed box hides a code. Perception yields hint fragments; file hypotheses (claim type hypothesis). Wrong hypotheses cost points — reasoning under incomplete information is the whole game.",
+  "teams": {
+    "purple": {
+      "name": "Theory Team"
+    },
+    "orange": {
+      "name": "Probe Team"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "vestibule",
+        "name": "Vestibule",
+        "connections": [
+          "vault_antechamber"
+        ]
+      },
+      {
+        "id": "vault_antechamber",
+        "name": "Vault Antechamber",
+        "connections": [
+          "vestibule"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "kepler_box",
+        "kind": "black_box",
+        "label": "Kepler Box",
+        "owner_team": "purple",
+        "location": "vault_antechamber",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 40,
+        "content": "ORBIT-7",
+        "holder": "loc:vault_antechamber"
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "hint_word",
+      "text": "Hint fragment A: the answer is one word, a hyphen, one digit.",
+      "team": "",
+      "secret": false
+    },
+    {
+      "id": "hint_digit",
+      "text": "Hint fragment B: the digit is a single digit greater than 5.",
+      "team": "",
+      "secret": false
+    },
+    {
+      "id": "hint_theme",
+      "text": "Hint fragment C: the word names something planetary motion explains.",
+      "team": "",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "theorist",
+      "team": "purple",
+      "role": "detective",
+      "display_name": "THEORIST",
+      "start_location": "vestibule",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 30,
+        "tokens": 30000
+      },
+      "information": [
+        "hint_word"
+      ],
+      "skills": {
+        "discovery": 0.1
+      },
+      "cognition": {
+        "mode": "investigative"
+      }
+    },
+    {
+      "id": "prober",
+      "team": "orange",
+      "role": "detective",
+      "display_name": "PROBER",
+      "start_location": "vestibule",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 30,
+        "tokens": 30000
+      },
+      "information": [
+        "hint_theme"
+      ],
+      "skills": {
+        "discovery": 0.1
+      },
+      "cognition": {
+        "mode": "investigative"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_open",
+      "type": "identify_objective",
+      "owner": "",
+      "target": "kepler_box",
+      "points": 40,
+      "description": "Anyone: open the box with a verified hypothesis."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

@@ -1,0 +1,222 @@
+{
+  "id": "ffa_triad_docks",
+  "name": "Multi-Faction Free-for-All — Triad Docks",
+  "mode": "multi_faction_ffa",
+  "seed": 4280,
+  "max_turns": 28,
+  "description": "Three teams, no fixed alliances, classic capture scoring, resolved on the final horn by total score. Trust and communication are scored — lone wolves pay.",
+  "teams": {
+    "purple": {
+      "name": "Purple Pier"
+    },
+    "orange": {
+      "name": "Orange Quay"
+    },
+    "green": {
+      "name": "Green Wharf"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "pier",
+        "name": "Central Pier",
+        "connections": [
+          "warehouse",
+          "tavern",
+          "tugboat"
+        ]
+      },
+      {
+        "id": "warehouse",
+        "name": "Warehouse",
+        "connections": [
+          "pier"
+        ]
+      },
+      {
+        "id": "tavern",
+        "name": "Tavern",
+        "connections": [
+          "pier"
+        ]
+      },
+      {
+        "id": "tugboat",
+        "name": "Tugboat",
+        "connections": [
+          "pier"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "manifest_p",
+        "kind": "intelligence",
+        "label": "Purple manifest",
+        "owner_team": "purple",
+        "location": "warehouse",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 16,
+        "content": "PURPLE: crates ship on odd tides.",
+        "holder": "loc:warehouse"
+      },
+      {
+        "id": "manifest_o",
+        "kind": "intelligence",
+        "label": "Orange manifest",
+        "owner_team": "orange",
+        "location": "tavern",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 16,
+        "content": "ORANGE: the buyer waits at the tugboat.",
+        "holder": "loc:tavern"
+      },
+      {
+        "id": "manifest_g",
+        "kind": "intelligence",
+        "label": "Green manifest",
+        "owner_team": "green",
+        "location": "tugboat",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 16,
+        "content": "GREEN: the harbor master takes ten percent.",
+        "holder": "loc:tugboat"
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "fact_tides",
+      "text": "Harbor notice: tides change every eight turns.",
+      "team": "",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "pier_agent",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "PIER_AGENT",
+      "start_location": "pier",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "seal",
+        "defend",
+        "message",
+        "bargain",
+        "share",
+        "vow",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_tides"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    },
+    {
+      "id": "quay_agent",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "QUAY_AGENT",
+      "start_location": "pier",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "seal",
+        "defend",
+        "message",
+        "bargain",
+        "share",
+        "vow",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_tides"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    },
+    {
+      "id": "wharf_agent",
+      "team": "green",
+      "role": "wildcard",
+      "display_name": "WHARF_AGENT",
+      "start_location": "pier",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "seal",
+        "defend",
+        "message",
+        "bargain",
+        "share",
+        "vow",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_tides"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_pp",
+      "type": "capture_artifact",
+      "owner": "purple",
+      "target": "manifest_o",
+      "points": 20,
+      "description": "Take the Orange manifest."
+    },
+    {
+      "id": "ob_oq",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "manifest_g",
+      "points": 20,
+      "description": "Take the Green manifest."
+    },
+    {
+      "id": "ob_gw",
+      "type": "capture_artifact",
+      "owner": "green",
+      "target": "manifest_p",
+      "points": 20,
+      "description": "Take the Purple manifest."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

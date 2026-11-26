@@ -1,0 +1,70 @@
+{
+  "name": "Memory on/off \u2014 same model, same roles",
+  "scenario_id": "memory_wars_rematch",
+  "seed_base": 2000,
+  "trials_per_arm": 2,
+  "turn_delay_ms": 0,
+  "notes": "Compares the SAME templates with persistent lessons enabled vs disabled. Requires a real (or mock-fixture) endpoint bound in both rosters.",
+  "arms": [
+    {
+      "label": "memory-off",
+      "roster": {
+        "purple": {
+          "agents": [
+            {
+              "template_id": "agt_pip_hunter",
+              "id": "mem_off_p",
+              "endpoint_id": "ep_mock_fixture",
+              "model": "mock-7b-fixture"
+            }
+          ]
+        },
+        "orange": {
+          "agents": [
+            {
+              "template_id": "agt_pip_hunter",
+              "id": "mem_off_o",
+              "endpoint_id": "ep_mock_fixture",
+              "model": "mock-1b-fixture"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "memory-on",
+      "roster": {
+        "purple": {
+          "agents": [
+            {
+              "template_id": "agt_pip_hunter",
+              "id": "mem_on_p",
+              "endpoint_id": "ep_mock_fixture",
+              "model": "mock-7b-fixture",
+              "memory": {
+                "match_local": true,
+                "persistent": true,
+                "max_lessons": 3
+              }
+            }
+          ]
+        },
+        "orange": {
+          "agents": [
+            {
+              "template_id": "agt_pip_hunter",
+              "id": "mem_on_o",
+              "endpoint_id": "ep_mock_fixture",
+              "model": "mock-1b-fixture",
+              "memory": {
+                "match_local": true,
+                "persistent": true,
+                "max_lessons": 3
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

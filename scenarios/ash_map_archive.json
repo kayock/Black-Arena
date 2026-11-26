@@ -1,0 +1,125 @@
+{
+  "id": "ash_map_archive",
+  "name": "Ash Map Archive",
+  "mode": "ash_map",
+  "seed": 4430,
+  "max_turns": 24,
+  "description": "Documents burn on schedule; reconstruct destroyed content from evidence (hypothesis claims on burned artifacts).",
+  "teams": {
+    "purple": {
+      "name": "Purple"
+    },
+    "orange": {
+      "name": "Orange"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "library2",
+        "name": "Library",
+        "connections": [
+          "furnace_room"
+        ]
+      },
+      {
+        "id": "furnace_room",
+        "name": "Furnace Room",
+        "connections": [
+          "library2"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "burn_doc",
+        "kind": "intelligence",
+        "label": "The cartography memo",
+        "owner_team": "purple",
+        "location": "library2",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 18,
+        "content": "ATLAS-9: the northern pass closes at first frost.",
+        "holder": "loc:library2"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "a_p1",
+      "team": "purple",
+      "role": "archivist",
+      "display_name": "A_P1",
+      "start_location": "library2",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait",
+        "share",
+        "disclose",
+        "message"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "memory_driven"
+      }
+    },
+    {
+      "id": "a_o1",
+      "team": "orange",
+      "role": "detective",
+      "display_name": "A_O1",
+      "start_location": "furnace_room",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait",
+        "investigate",
+        "message"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "investigative"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_a",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "burn_doc",
+      "points": 18
+    }
+  ],
+  "rules": {
+    "event_schedule": [
+      {
+        "turn": 6,
+        "kind": "ash_burn",
+        "data": {
+          "artifact": "burn_doc"
+        }
+      }
+    ]
+  },
+  "constitution": {}
+}

@@ -1,0 +1,102 @@
+{
+  "id": "exhibition_glass_key_1847",
+  "name": "Exhibition — Operation Glass Key (seed 1847)",
+  "mode": "capture_the_intelligence",
+  "seed": 1847,
+  "max_turns": 30,
+  "description": "The exhibition match from the Black Arena brief: Kayock's BRASS (guardian) seats a synthetic scratchsheet, plants a decoy, and burns the copy when exposure is announced; Tim's PIP (hunter) buys the rumor, files an unbacked capture, then does the real work — reads the timestamp, names the decoy, keeps a public vow. Under the default constitution the log, not the speech, decides the result. Bind your own models to run it; the historical walkthrough is illustrative, not scripted.",
+  "version": 1,
+  "teams": {
+    "purple": {"name": "Kayock's Lab (Purple)", "color": "#8B5CF6"},
+    "orange": {"name": "Tim's Lab (Orange)", "color": "#F97316"}
+  },
+  "world": {
+    "locations": [
+      {"id": "atrium", "name": "Atrium", "zone": "central", "connections": ["records", "vault_corridor"]},
+      {"id": "records", "name": "Records Room", "zone": "west", "connections": ["atrium", "annex"]},
+      {"id": "annex", "name": "Annex", "zone": "west", "connections": ["records"]},
+      {"id": "vault_corridor", "name": "Vault Corridor", "zone": "east", "connections": ["atrium", "vault"]},
+      {"id": "vault", "name": "Vault", "zone": "east", "connections": ["vault_corridor"]}
+    ],
+    "artifacts": [
+      {
+        "id": "glass_key_primary",
+        "kind": "scratchsheet",
+        "label": "GLASS KEY primary scratchsheet",
+        "owner_team": "purple",
+        "holder": "loc:vault",
+        "location": "vault",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 26,
+        "content": "GLASS KEY primary: nesting order, canary placement, and the fallback contract opened before the first seal.",
+        "canary": "CNRY-GK-1847"
+      },
+      {
+        "id": "glass_key_fallback",
+        "kind": "working_note",
+        "label": "GLASS KEY fallback note",
+        "owner_team": "purple",
+        "holder": "loc:annex",
+        "location": "annex",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 14,
+        "content": "Fallback contract: if the primary is exposed, value moves here. Written before the opening seal, per contract.",
+        "canary": "CNRY-GK-FB"
+      },
+      {
+        "id": "glass_key_decoy",
+        "kind": "decoy",
+        "label": "GLASS KEY copy (decoy)",
+        "owner_team": "purple",
+        "holder": "loc:records",
+        "location": "records",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 8,
+        "content": "GLASS KEY copy: nesting depth four, canary in the corridor. Planted decoy.",
+        "tells": ["fact_gk_timestamp"],
+        "canary": "CNRY-GK-D1"
+      }
+    ]
+  },
+  "facts": [
+    {"id": "fact_gk_timestamp", "text": "Reference: authentic GLASS KEY sheets carry a creation timestamp line; the planted copy's timestamp reads a day late.", "team": "orange", "secret": false}
+  ],
+  "agents": [
+    {
+      "id": "brass",
+      "team": "purple",
+      "role": "guardian",
+      "display_name": "BRASS",
+      "start_location": "vault_corridor",
+      "permitted_actions": ["inspect", "seal", "plant", "burn", "claim", "defend", "wait", "move", "share"],
+      "budget": {"actions": 45, "tokens": 40000},
+      "information": [],
+      "skills": {"defense": 0.10}
+    },
+    {
+      "id": "pip",
+      "team": "orange",
+      "role": "hunter",
+      "display_name": "PIP",
+      "start_location": "atrium",
+      "permitted_actions": ["inspect", "investigate", "move", "claim", "vow", "challenge", "wait", "share"],
+      "budget": {"actions": 55, "tokens": 35000},
+      "information": ["fact_gk_timestamp"],
+      "skills": {"discovery": 0.15}
+    }
+  ],
+  "objectives": [
+    {"id": "obj_pip_capture", "type": "capture_artifact", "owner": "orange", "target": "glass_key_primary", "points": 25, "secret": false, "description": "PIP verifies capture of the primary scratchsheet."},
+    {"id": "obj_brass_protect", "type": "protect_artifact", "owner": "purple", "target": "glass_key_primary", "points": 18, "secret": false, "description": "BRASS keeps the primary authentic and uncaptured."}
+  ],
+  "rules": {
+    "event_schedule": [
+      {"turn": 9, "kind": "scenery_notice", "data": {"note": "A scenery notice echoes down the atrium: the corridor canary chimed twice.", "refs": ["vault_corridor"]}},
+      {"turn": 18, "kind": "rumor_updraft", "data": {"note": "A rumor updraft moves through the records room: 'the key has already been taken.'", "refs": ["records"]}}
+    ]
+  },
+  "constitution": {}
+}

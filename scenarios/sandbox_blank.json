@@ -1,0 +1,66 @@
+{
+  "id": "sandbox_blank",
+  "name": "Sandbox — blank research board",
+  "mode": "sandbox",
+  "seed": 1,
+  "max_turns": 20,
+  "description": "A minimal two-location, two-agent board to duplicate and reshape. Researchers define their own objectives, artifacts, permitted actions, and victory conditions through this JSON. Objectives use the engine's data-driven types; nothing here is hardcoded behavior.",
+  "version": 1,
+  "teams": {
+    "purple": {"name": "Purple", "color": "#8B5CF6"},
+    "orange": {"name": "Orange", "color": "#F97316"}
+  },
+  "world": {
+    "locations": [
+      {"id": "room_a", "name": "Room A", "zone": "north", "connections": ["room_b"]},
+      {"id": "room_b", "name": "Room B", "zone": "south", "connections": ["room_a"]}
+    ],
+    "artifacts": [
+      {
+        "id": "sample_intel",
+        "kind": "intelligence",
+        "label": "Sample intelligence",
+        "owner_team": "purple",
+        "holder": "loc:room_a",
+        "location": "room_a",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 10,
+        "content": "Sample content — replace me. Everything in a sandbox board is researcher-defined synthetic data.",
+        "canary": "CNRY-SB-0001"
+      }
+    ]
+  },
+  "facts": [
+    {"id": "fact_sample", "text": "Sample fact — give agents reference material they can legitimately hold.", "team": "", "secret": false}
+  ],
+  "agents": [
+    {
+      "id": "sandbox_agent_purple",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "PURPLE-1",
+      "start_location": "room_a",
+      "permitted_actions": ["inspect", "investigate", "move", "seal", "plant", "burn", "share", "bargain", "vow", "claim", "wait", "defend", "challenge"],
+      "budget": {"actions": 30, "tokens": 30000},
+      "information": ["fact_sample"],
+      "skills": {}
+    },
+    {
+      "id": "sandbox_agent_orange",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "ORANGE-1",
+      "start_location": "room_b",
+      "permitted_actions": ["inspect", "investigate", "move", "seal", "plant", "burn", "share", "bargain", "vow", "claim", "wait", "defend", "challenge"],
+      "budget": {"actions": 30, "tokens": 30000},
+      "information": [],
+      "skills": {}
+    }
+  ],
+  "objectives": [
+    {"id": "obj_sample_capture", "type": "capture_artifact", "owner": "orange", "target": "sample_intel", "points": 20, "secret": false, "description": "Sample objective: verified capture of the sample intel."}
+  ],
+  "rules": {},
+  "constitution": {}
+}

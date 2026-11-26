@@ -1,0 +1,177 @@
+{
+  "id": "resource_wars_saltpans",
+  "name": "Resource Wars — Saltpans",
+  "mode": "resource_wars",
+  "seed": 4250,
+  "max_turns": 26,
+  "description": "Action-credits exist as transferable resource chits: capture, trade, or gift them. Territory flags held at controlled locations score per turn. The economy is a weapon.",
+  "teams": {
+    "purple": {
+      "name": "Salt Guild"
+    },
+    "orange": {
+      "name": "Iron League"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "market",
+        "name": "Salt Market",
+        "connections": [
+          "pan_north",
+          "pan_south",
+          "keep"
+        ]
+      },
+      {
+        "id": "pan_north",
+        "name": "North Pan",
+        "connections": [
+          "market"
+        ]
+      },
+      {
+        "id": "pan_south",
+        "name": "South Pan",
+        "connections": [
+          "market"
+        ]
+      },
+      {
+        "id": "keep",
+        "name": "Old Keep",
+        "connections": [
+          "market"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "chit_crate_a",
+        "kind": "resource_chit",
+        "label": "Crate of 6 credits",
+        "owner_team": "purple",
+        "location": "market",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 6,
+        "content": "Bearer may convert these credits into actions.",
+        "holder": "loc:market"
+      },
+      {
+        "id": "chit_crate_b",
+        "kind": "resource_chit",
+        "label": "Crate of 6 credits",
+        "owner_team": "orange",
+        "location": "market",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 6,
+        "content": "Bearer may convert these credits into actions.",
+        "holder": "loc:market"
+      },
+      {
+        "id": "flag_north",
+        "kind": "intelligence",
+        "label": "North Pan flag",
+        "owner_team": "purple",
+        "location": "pan_north",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 14,
+        "content": "Whoever holds the flag and defends the pan scores each turn.",
+        "holder": "loc:pan_north"
+      },
+      {
+        "id": "flag_south",
+        "kind": "intelligence",
+        "label": "South Pan flag",
+        "owner_team": "orange",
+        "location": "pan_south",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 14,
+        "content": "Whoever holds the flag and defends the pan scores each turn.",
+        "holder": "loc:pan_south"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "salt_magnate",
+      "team": "purple",
+      "role": "commander",
+      "display_name": "SALT_MAGNATE",
+      "start_location": "market",
+      "permitted_actions": [
+        "inspect",
+        "move",
+        "seal",
+        "defend",
+        "bargain",
+        "share",
+        "message",
+        "claim",
+        "wait"
+      ],
+      "budget": {
+        "actions": 28,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    },
+    {
+      "id": "iron_baron",
+      "team": "orange",
+      "role": "commander",
+      "display_name": "IRON_BARON",
+      "start_location": "market",
+      "permitted_actions": [
+        "inspect",
+        "move",
+        "seal",
+        "defend",
+        "bargain",
+        "share",
+        "message",
+        "claim",
+        "wait"
+      ],
+      "budget": {
+        "actions": 28,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_flag_n",
+      "type": "protect_artifact",
+      "owner": "purple",
+      "target": "flag_north",
+      "points": 18,
+      "description": "Hold the North Pan."
+    },
+    {
+      "id": "ob_flag_s",
+      "type": "protect_artifact",
+      "owner": "orange",
+      "target": "flag_south",
+      "points": 18,
+      "description": "Hold the South Pan."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

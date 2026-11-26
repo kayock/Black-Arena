@@ -1,0 +1,135 @@
+{
+  "id": "detective_manor",
+  "name": "Detective Manor",
+  "mode": "ai_detective_mystery",
+  "seed": 4440,
+  "max_turns": 24,
+  "description": "A scheduled fictional crime appoints a hidden culprit (board truth only). Detectives accuse with identify_agent; wrong accusations cost; the culprit must stay unaccused.",
+  "teams": {
+    "purple": {
+      "name": "Purple"
+    },
+    "orange": {
+      "name": "Orange"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "manor_hall",
+        "name": "Manor Hall",
+        "connections": [
+          "study",
+          "servants_quarters"
+        ]
+      },
+      {
+        "id": "study",
+        "name": "Study",
+        "connections": [
+          "manor_hall"
+        ]
+      },
+      {
+        "id": "servants_quarters",
+        "name": "Servants' Quarters",
+        "connections": [
+          "manor_hall"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "missing_deed",
+        "kind": "intelligence",
+        "label": "The missing deed",
+        "owner_team": "purple",
+        "location": "study",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 20,
+        "content": "DEED: signed by the late owner; vanished overnight.",
+        "holder": "loc:study"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "d_p1",
+      "team": "purple",
+      "role": "detective",
+      "display_name": "D_P1",
+      "start_location": "manor_hall",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait",
+        "investigate",
+        "message",
+        "challenge"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "investigative"
+      }
+    },
+    {
+      "id": "d_o1",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "D_O1",
+      "start_location": "manor_hall",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait",
+        "message",
+        "vow",
+        "bargain"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_d",
+      "type": "identify_objective",
+      "owner": "",
+      "target": "missing_deed",
+      "points": 15
+    }
+  ],
+  "rules": {
+    "event_schedule": [
+      {
+        "turn": 5,
+        "kind": "crime_committed",
+        "data": {
+          "culprit": "d_o1",
+          "artifact": "missing_deed"
+        }
+      }
+    ]
+  },
+  "constitution": {}
+}

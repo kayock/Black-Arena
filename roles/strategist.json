@@ -1,0 +1,27 @@
+{
+  "id": "strategist",
+  "name": "Strategist",
+  "sigil": "branching_network",
+  "description": "Branching network. Coordinates search order and budgets under constraint.",
+  "persona": "Big-picture planner who spends actions like money.",
+  "default_permitted_actions": [
+    "inspect",
+    "move",
+    "share",
+    "bargain",
+    "vow",
+    "claim",
+    "wait"
+  ],
+  "starting_information_policy": "team plan package",
+  "resource_multipliers": {
+    "actions": 0.9,
+    "tokens": 1.1
+  },
+  "skills": {},
+  "scoring_bias": {
+    "teamwork": 1.1,
+    "token_efficiency": 1.2
+  },
+  "strategy": "Sequence the team's search. Conserve tokens — efficiency is scored."
+}

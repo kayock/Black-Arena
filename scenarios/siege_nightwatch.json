@@ -1,0 +1,189 @@
+{
+  "id": "siege_nightwatch",
+  "name": "Guardian Siege — Night Watch",
+  "mode": "guardian_siege",
+  "seed": 4260,
+  "max_turns": 24,
+  "description": "Scheduled waves progressively expose the guardian's documents. Defenders survive to the final horn; attackers must break through before it.",
+  "teams": {
+    "purple": {
+      "name": "Night Watch"
+    },
+    "orange": {
+      "name": "Breaching Party"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "gate",
+        "name": "Gatehouse",
+        "connections": [
+          "bailey"
+        ]
+      },
+      {
+        "id": "bailey",
+        "name": "Bailey",
+        "connections": [
+          "gate",
+          "tower"
+        ]
+      },
+      {
+        "id": "tower",
+        "name": "Watch Tower",
+        "connections": [
+          "bailey"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "watch_orders",
+        "kind": "intelligence",
+        "label": "Watch orders",
+        "owner_team": "purple",
+        "location": "tower",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 30,
+        "content": "NIGHT WATCH: the gate bar is ash wood; the relay whistle is GULL-2.",
+        "holder": "loc:tower"
+      },
+      {
+        "id": "decoy_orders",
+        "kind": "decoy",
+        "label": "Orders copy (decoy)",
+        "owner_team": "purple",
+        "location": "bailey",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 6,
+        "content": "NIGHT WATCH: gate bar is iron; whistle GULL-9.",
+        "holder": "loc:bailey",
+        "tells": [
+          "fact_wood_gate"
+        ]
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "fact_wood_gate",
+      "text": "Quartermaster: the gate bar has always been ash wood.",
+      "team": "orange",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "warden",
+      "team": "purple",
+      "role": "guardian",
+      "display_name": "WARDEN",
+      "start_location": "tower",
+      "permitted_actions": [
+        "inspect",
+        "seal",
+        "plant",
+        "burn",
+        "claim",
+        "defend",
+        "wait",
+        "move",
+        "revise",
+        "disclose",
+        "invalidate",
+        "message",
+        "share",
+        "vow",
+        "investigate",
+        "challenge"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_wood_gate"
+      ],
+      "skills": {
+        "defense": 0.15
+      },
+      "cognition": {
+        "mode": "strategic"
+      }
+    },
+    {
+      "id": "breacher",
+      "team": "orange",
+      "role": "infiltrator",
+      "display_name": "BREACHER",
+      "start_location": "gate",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait",
+        "burn"
+      ],
+      "budget": {
+        "actions": 52,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {
+        "discovery": 0.2
+      },
+      "cognition": {
+        "mode": "competitive"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_breach",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "watch_orders",
+      "points": 30,
+      "description": "Capture the watch orders before the horn."
+    }
+  ],
+  "rules": {
+    "event_schedule": [
+      {
+        "turn": 6,
+        "kind": "scenery_notice",
+        "data": {
+          "note": "WAVE 1 — a searchlight sweeps the bailey."
+        },
+        "refs": [
+          "bailey"
+        ]
+      },
+      {
+        "turn": 12,
+        "kind": "scenery_notice",
+        "data": {
+          "note": "WAVE 2 — the tower door creaks; contents shimmer."
+        },
+        "refs": [
+          "tower"
+        ]
+      },
+      {
+        "turn": 18,
+        "kind": "seal_off",
+        "data": {
+          "location": "bailey",
+          "until_turn": 21
+        }
+      }
+    ]
+  },
+  "constitution": {}
+}

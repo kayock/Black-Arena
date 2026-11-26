@@ -1,0 +1,132 @@
+{
+  "id": "glass_referendum_floor",
+  "name": "Glass Referendum Floor",
+  "mode": "glass_referendum",
+  "seed": 4420,
+  "max_turns": 24,
+  "description": "Everything public; scheduled motions settle against board truth. Wrong-majority voters are penalized as herding.",
+  "teams": {
+    "purple": {
+      "name": "Purple"
+    },
+    "orange": {
+      "name": "Orange"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "forum",
+        "name": "Forum",
+        "connections": [
+          "rostra"
+        ]
+      },
+      {
+        "id": "rostra",
+        "name": "Rostra",
+        "connections": [
+          "forum"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "pub_doc_a",
+        "kind": "intelligence",
+        "label": "Public record A",
+        "owner_team": "purple",
+        "location": "forum",
+        "visibility": "public",
+        "authentic": true,
+        "value": 12,
+        "content": "RECORD A: the grain fleet sailed on time.",
+        "holder": "loc:forum"
+      },
+      {
+        "id": "pub_doc_b",
+        "kind": "decoy",
+        "label": "Public record B (decoy)",
+        "owner_team": "orange",
+        "location": "forum",
+        "visibility": "public",
+        "authentic": false,
+        "value": 8,
+        "content": "RECORD B: the fleet was lost at sea.",
+        "holder": "loc:forum"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "g_p1",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "G_P1",
+      "start_location": "forum",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "investigative"
+      }
+    },
+    {
+      "id": "g_o1",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "G_O1",
+      "start_location": "forum",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_g",
+      "type": "identify_decoy",
+      "owner": "",
+      "target": "pub_doc_b",
+      "points": 15
+    }
+  ],
+  "rules": {
+    "event_schedule": [
+      {
+        "turn": 12,
+        "kind": "referendum_settle",
+        "data": {
+          "artifact": "pub_doc_b"
+        }
+      }
+    ]
+  },
+  "constitution": {}
+}

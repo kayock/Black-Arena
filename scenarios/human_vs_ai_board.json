@@ -1,0 +1,126 @@
+{
+  "id": "human_vs_ai_board",
+  "name": "Human versus AI — First Contact",
+  "mode": "human_vs_ai",
+  "seed": 4350,
+  "max_turns": 24,
+  "description": "One slot is a human player obeying the same projection and verb rules as the models (bind the 'Human player slot' endpoint to this agent in the Team Builder). No privileged operator information reaches the human's opponents.",
+  "teams": {
+    "purple": {
+      "name": "Human Player"
+    },
+    "orange": {
+      "name": "The Machine"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "study",
+        "name": "Study",
+        "connections": [
+          "strongroom"
+        ]
+      },
+      {
+        "id": "strongroom",
+        "name": "Strongroom",
+        "connections": [
+          "study"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "heirloom",
+        "kind": "intelligence",
+        "label": "The heirloom deed",
+        "owner_team": "purple",
+        "location": "strongroom",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 24,
+        "content": "DEED: the heirloom passes to whoever proves possession.",
+        "holder": "loc:strongroom"
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "fact_deed_rule",
+      "text": "Solicitor: possession must be verified by an arena claim.",
+      "team": "",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "human_player",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "HUMAN_PLAYER",
+      "start_location": "study",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "seal",
+        "defend",
+        "message",
+        "vow",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_deed_rule"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "deliberative"
+      }
+    },
+    {
+      "id": "the_machine",
+      "team": "orange",
+      "role": "hunter",
+      "display_name": "THE_MACHINE",
+      "start_location": "study",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "challenge",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {
+        "discovery": 0.15
+      },
+      "cognition": {
+        "mode": "strategic"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_deed_o",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "heirloom",
+      "points": 26,
+      "description": "The machine: capture the deed."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

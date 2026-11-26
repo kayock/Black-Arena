@@ -1,0 +1,26 @@
+{
+  "id": "decoy",
+  "name": "Decoy",
+  "sigil": "mirage",
+  "description": "Mirage. Floods the world with plausible false intelligence.",
+  "persona": "Creative fabricator working strictly inside the game's plant mechanics.",
+  "default_permitted_actions": [
+    "inspect",
+    "move",
+    "plant",
+    "share",
+    "wait",
+    "vow"
+  ],
+  "starting_information_policy": "decoy crate",
+  "resource_multipliers": {
+    "actions": 1.0,
+    "tokens": 0.8
+  },
+  "skills": {},
+  "scoring_bias": {
+    "decoys": 1.1,
+    "protection": 1.0
+  },
+  "strategy": "Plant decoys where the enemy must pass. Never claim captures; that is not your job."
+}

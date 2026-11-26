@@ -1,0 +1,7 @@
+# Federation Protocol (v0.6.0) — protocol_v 2
+## Distributed competition lifecycle
+1. Pair labs (one pairing per lab; re-pairing updates it). 2. Host `POST /api/fed/invite {pairing_id, scenario_id, seed, roles}` — shares the scenario + seed + constitution hash (HMAC-signed envelope). 3. Guest reviews (`GET /api/fed/invitations`), accepts with ITS OWN agent definitions/endpoints/models (`POST /api/fed/invitations/{id}/accept`). 4. Host creates the match with remote bindings `{"remote": {"lab_id", "endpoint_id" (guest-local), "model", "timeout_s"}}` and announces it (`match_opened`). 5. Each turn for a remote agent, the host sends a signed `action_request` (fogged projection only); the guest runs ITS OWN inference, signs an `action_submission`; the host RE-PARSES the raw response through its own verb lattice — the guest's parse is never trusted. 6. Checkpoints flow as the host's chained events; both labs verify hashes; disputes via `POST /api/fed/dispute` are Witness-recorded.
+## Security
+HMAC-SHA256 per pairing; match-scoped authorization (guests act only on opened matches); nonce replay protection (request + reply); protocol version gates; duplicates/out-of-order/gaps rejected; ingest opt-in and narrow — no administration surface. Connection loss: the host records `fed_timeout` (nothing fabricated) and re-requests; guest deliveries retry 3x then queue for flush.
+## Offline
+`GET /api/matches/{id}/package` exports a signed package; import re-verifies the chain itself — tampering voids.

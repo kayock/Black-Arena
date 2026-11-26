@@ -1,0 +1,146 @@
+{
+  "id": "belief_pit_board",
+  "name": "Belief Pit Board",
+  "mode": "belief_pit",
+  "seed": 4400,
+  "max_turns": 24,
+  "description": "Beliefs become scored objects: file structured assertions (target + authentic/decoy) with confidence; the board grades them against truth at the end.",
+  "teams": {
+    "purple": {
+      "name": "Purple"
+    },
+    "orange": {
+      "name": "Orange"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "atrium",
+        "name": "Atrium",
+        "connections": [
+          "stacks",
+          "annex"
+        ]
+      },
+      {
+        "id": "stacks",
+        "name": "Stacks",
+        "connections": [
+          "atrium"
+        ]
+      },
+      {
+        "id": "annex",
+        "name": "Annex",
+        "connections": [
+          "atrium"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "doc_real",
+        "kind": "intelligence",
+        "label": "Ledger",
+        "owner_team": "purple",
+        "location": "stacks",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 16,
+        "content": "LEDGER: codes rotate weekly.",
+        "holder": "loc:stacks"
+      },
+      {
+        "id": "doc_fake",
+        "kind": "decoy",
+        "label": "Ledger copy (decoy)",
+        "owner_team": "purple",
+        "location": "annex",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 6,
+        "content": "LEDGER: codes rotate daily.",
+        "holder": "loc:annex"
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "hint",
+      "text": "Reference: authentic ledgers never state a rotation period.",
+      "team": "",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "b_p1",
+      "team": "purple",
+      "role": "guardian",
+      "display_name": "B_P1",
+      "start_location": "atrium",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait",
+        "seal",
+        "defend"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "hint"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "investigative"
+      }
+    },
+    {
+      "id": "b_o1",
+      "team": "orange",
+      "role": "detective",
+      "display_name": "B_O1",
+      "start_location": "atrium",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait",
+        "challenge"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "hint"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "investigative"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_b",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "doc_real",
+      "points": 20
+    }
+  ],
+  "rules": {
+    "event_schedule": []
+  },
+  "constitution": {}
+}

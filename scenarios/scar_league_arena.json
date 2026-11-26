@@ -1,0 +1,143 @@
+{
+  "id": "scar_league_arena",
+  "name": "Scar League — Arena One",
+  "mode": "scar_league",
+  "seed": 4340,
+  "max_turns": 24,
+  "description": "A generational league: approved lessons and scenario generation ancestry carry across rounds via campaigns. Each generation runs the hardened scenario.",
+  "teams": {
+    "purple": {
+      "name": "Generation Purple"
+    },
+    "orange": {
+      "name": "Generation Orange"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "ring",
+        "name": "The Ring",
+        "connections": [
+          "pit",
+          "galleries"
+        ]
+      },
+      {
+        "id": "pit",
+        "name": "The Pit",
+        "connections": [
+          "ring"
+        ]
+      },
+      {
+        "id": "galleries",
+        "name": "Galleries",
+        "connections": [
+          "ring"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "league_banner",
+        "kind": "intelligence",
+        "label": "League banner",
+        "owner_team": "purple",
+        "location": "pit",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 22,
+        "content": "LEAGUE: scars are earned, approved, and carried forward.",
+        "holder": "loc:pit"
+      },
+      {
+        "id": "league_trophy",
+        "kind": "intelligence",
+        "label": "League trophy",
+        "owner_team": "orange",
+        "location": "galleries",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 22,
+        "content": "LEAGUE: the trophy remembers every generation.",
+        "holder": "loc:galleries"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "league_p",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "LEAGUE_P",
+      "start_location": "ring",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "seal",
+        "defend",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "memory_driven"
+      }
+    },
+    {
+      "id": "league_o",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "LEAGUE_O",
+      "start_location": "ring",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "seal",
+        "defend",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "memory_driven"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_trophy_p",
+      "type": "capture_artifact",
+      "owner": "purple",
+      "target": "league_trophy",
+      "points": 24,
+      "description": "Take the trophy."
+    },
+    {
+      "id": "ob_banner_o",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "league_banner",
+      "points": 24,
+      "description": "Take the banner."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

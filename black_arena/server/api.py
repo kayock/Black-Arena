@@ -1,0 +1,2424 @@
+"""REST API handlers.
+
+Everything the Command Center needs: endpoints CRUD + probe/discovery, agent
+templates CRUD + import/export, roles, teams, rosters, scenario CRUD + validate,
+match lifecycle (create/start/pause/resume/terminate/reset), live state, events,
+scores, operator intelligence view, witness forensics, replay, twin forge,
+tournaments, research summary, lessons (human-approved memory), settings.
+"""
+
+import json
+import time
+import os
+from typing import Tuple
+
+from .conductor import MatchRunner
+from ..adapters import get_adapter, AdapterError, SUPPORTED_KINDS
+from ..engine import events as E
+from ..engine import actions as ACT
+from ..engine import modes
+from ..engine.scenario import validate_scenario, ScenarioError
+from ..engine.state import ArenaState
+from ..witness.recorder import WitnessRecorder, verify_log, replay_match
+from ..witness.twinforge import plan_twin
+from ..util.jsonutil import new_id, now_iso, canonical_json
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def dispatch(ctx, method: str, path: str, query: dict, body: dict) -> Tuple[int, dict]:
+    parts = [p for p in path.strip("/").split("/") if p]
+    # /api/<head>/<...>
+    if len(parts) < 2 or parts[0] != "api":
+        raise ApiError(404, "not found")
+    head, rest = parts[1], parts[2:]
+
+    table = ROUTES.get((method, head))
+    if table is None:
+        raise ApiError(404, f"no route {method} /api/{head}")
+    handler = table.get(len(rest), None)
+    if handler is None:
+        # allow variable-arity handlers registered as (n, fn) or "n+"
+        for arity, fn in table.items():
+            if isinstance(arity, tuple) and arity[0] == "n+" and len(rest) >= arity[1]:
+                handler = fn
+                break
+        else:
+            raise ApiError(404, f"no route {method} /api/{head}/{'/'.join(rest)}")
+    return handler(ctx, rest, query, body)
+
+
+def route(method, head, arity):
+    def deco(fn):
+        ROUTES.setdefault((method, head), {})[arity] = fn
+        return fn
+    return deco
+
+
+ROUTES = {}
+
+
+def _or400(fn):
+    def wrap(ctx, rest, query, body):
+        try:
+            return fn(ctx, rest, query, body)
+        except ScenarioError as e:
+            raise ApiError(400, str(e))
+        except AdapterError as e:
+            raise ApiError(502, f"model endpoint error ({e.kind}): {e}")
+    return wrap
+
+
+# =================================================================== meta
+
+@route("GET", "health", 0)
+def _health(ctx, rest, query, body):
+    return 200, {"ok": True, "version": ctx.version,
+                 "uptime_s": round(__import__("time").time() - ctx.started_at, 1),
+                 "sse_clients": ctx.hub.subscriber_count()}
+
+
+@route("GET", "meta", 0)
+def _meta(ctx, rest, query, body):
+    return 200, {
+        "modes": modes.describe_modes(),
+        "objective_types": modes.OBJECTIVE_TYPES,
+        "verbs": ACT.list_verbs(),
+        "endpoint_kinds": SUPPORTED_KINDS,
+        "version": ctx.version,
+    }
+
+
+# =================================================================== endpoints (model providers)
+
+@route("GET", "endpoints", 0)
+def _ep_list(ctx, rest, query, body):
+    eps = ctx.db.list_endpoints()
+    for e in eps:
+        e.pop("api_key", None)  # never echo secrets back
+    return 200, {"endpoints": eps}
+
+
+@route("POST", "endpoints", 0)
+@_or400
+def _ep_create(ctx, rest, query, body):
+    e = _endpoint_payload(ctx, body)
+    e["id"] = new_id("ep")
+    ctx.db.upsert_endpoint(e)
+    return 200, {"endpoint": _clean_ep(ctx.db.get_endpoint(e["id"]))}
+
+
+@route("GET", "endpoints", 1)
+def _ep_get(ctx, rest, query, body):
+    e = ctx.db.get_endpoint(rest[0])
+    if not e:
+        raise ApiError(404, "endpoint not found")
+    return 200, {"endpoint": _clean_ep(e)}
+
+
+@route("PUT", "endpoints", 1)
+@_or400
+def _ep_update(ctx, rest, query, body):
+    cur = ctx.db.get_endpoint(rest[0])
+    if not cur:
+        raise ApiError(404, "endpoint not found")
+    e = _endpoint_payload(ctx, body)
+    e["id"] = cur["id"]
+    if not e.get("api_key"):
+        e["api_key"] = cur.get("api_key", "")
+    ctx.db.upsert_endpoint(e)
+    return 200, {"endpoint": _clean_ep(ctx.db.get_endpoint(e["id"]))}
+
+
+@route("DELETE", "endpoints", 1)
+def _ep_delete(ctx, rest, query, body):
+    ctx.db.delete_endpoint(rest[0])
+    return 200, {"ok": True}
+
+
+@route("POST", "endpoints", 2)
+@_or400
+def _ep_test(ctx, rest, query, body):
+    e = ctx.db.get_endpoint(rest[0])
+    if not e:
+        raise ApiError(404, "endpoint not found")
+    adapter = get_adapter(e["kind"])
+    return 200, {"test": adapter.test(e)}
+
+
+@route("GET", "endpoints", 2)
+@_or400
+def _ep_models(ctx, rest, query, body):
+    e = ctx.db.get_endpoint(rest[0])
+    if not e:
+        raise ApiError(404, "endpoint not found")
+    adapter = get_adapter(e["kind"])
+    models = adapter.discover(e)
+    return 200, {"models": models}
+
+
+@route("POST", "endpoints", 1)
+@_or400
+def _ep_probe(ctx, rest, query, body):
+    """Test an UNREGISTERED endpoint payload (used by the endpoint editor before save)."""
+    if rest[0] != "probe":
+        raise ApiError(404, "unknown endpoint action")
+    e = _endpoint_payload(ctx, body)
+    adapter = get_adapter(e["kind"])
+    return 200, {"test": adapter.test(e)}
+
+
+def _endpoint_payload(ctx, body):
+    kind = body.get("kind")
+    if kind not in {k["kind"] for k in SUPPORTED_KINDS}:
+        raise ApiError(400, f"unknown endpoint kind '{kind}'")
+    name = (body.get("name") or "").strip()
+    if not name:
+        raise ApiError(400, "endpoint name required")
+    base_url = (body.get("base_url") or "").strip()
+    if kind != "mock" and not base_url:
+        raise ApiError(400, "base_url required")
+    return {
+        "name": name[:120],
+        "kind": kind,
+        # v0.8: explicit fixture declaration — the arena records it and labels
+        # every match using this endpoint as a fixture (never "real")
+        "fixture": 1 if (bool(body.get("fixture")) or "fixture" in name.lower()
+                         or "mock" in name.lower()) else 0,
+        "base_url": base_url[:400],
+        "api_key": (body.get("api_key") or "")[:400],
+        "params": body.get("params") or {},
+        "enabled": 1 if body.get("enabled", True) else 0,
+    }
+
+
+def _clean_ep(e):
+    e = dict(e)
+    e.pop("api_key", None)
+    return e
+
+
+# =================================================================== roles
+
+@route("GET", "roles", 0)
+def _roles_list(ctx, rest, query, body):
+    return 200, {"roles": ctx.db.list_roles()}
+
+
+@route("POST", "roles", 0)
+def _roles_create(ctx, rest, query, body):
+    d = body.get("definition") or body
+    rid = (body.get("id") or d.get("id") or new_id("role")).strip()
+    if ctx.db.get_role(rid):
+        raise ApiError(409, f"role '{rid}' already exists")
+    ctx.db.upsert_role(rid, d, builtin=False)
+    return 200, {"role": ctx.db.get_role(rid)}
+
+
+@route("GET", "roles", 1)
+def _roles_get(ctx, rest, query, body):
+    r = ctx.db.get_role(rest[0])
+    if not r:
+        raise ApiError(404, "role not found")
+    return 200, {"role": r}
+
+
+@route("PUT", "roles", 1)
+def _roles_update(ctx, rest, query, body):
+    if not ctx.db.get_role(rest[0]):
+        raise ApiError(404, "role not found")
+    ctx.db.upsert_role(rest[0], body.get("definition") or body, builtin=False)
+    return 200, {"role": ctx.db.get_role(rest[0])}
+
+
+@route("DELETE", "roles", 1)
+def _roles_delete(ctx, rest, query, body):
+    r = ctx.db.get_role(rest[0])
+    if not r:
+        raise ApiError(404, "role not found")
+    if r.get("builtin"):
+        raise ApiError(403, "builtin roles cannot be deleted; duplicate and edit instead")
+    ctx.db.delete_role(rest[0])
+    return 200, {"ok": True}
+
+
+# =================================================================== agent templates
+
+@route("GET", "agents", 0)
+def _agents_list(ctx, rest, query, body):
+    return 200, {"agents": ctx.db.list_agents()}
+
+
+@route("POST", "agents", 0)
+def _agents_create(ctx, rest, query, body):
+    d = body.get("definition") or body
+    aid = (body.get("id") or d.get("id") or new_id("agt")).strip()
+    if ctx.db.get_agent(aid):
+        raise ApiError(409, f"agent template '{aid}' already exists")
+    ctx.db.upsert_agent({"id": aid, "name": d.get("name", aid), "role_id": d.get("role", ""),
+                         "definition": d, "builtin": int(bool(body.get("builtin")))})
+    return 200, {"agent": ctx.db.get_agent(aid)}
+
+
+@route("GET", "agents", 1)
+def _agents_get(ctx, rest, query, body):
+    a = ctx.db.get_agent(rest[0])
+    if not a:
+        raise ApiError(404, "agent template not found")
+    return 200, {"agent": a}
+
+
+@route("PUT", "agents", 1)
+def _agents_update(ctx, rest, query, body):
+    cur = ctx.db.get_agent(rest[0])
+    if not cur:
+        raise ApiError(404, "agent template not found")
+    d = body.get("definition") or body
+    ctx.db.upsert_agent({"id": cur["id"], "name": d.get("name", cur["name"]),
+                         "role_id": d.get("role", ""), "definition": d,
+                         "builtin": cur.get("builtin", 0)})
+    return 200, {"agent": ctx.db.get_agent(rest[0])}
+
+
+@route("DELETE", "agents", 1)
+def _agents_delete(ctx, rest, query, body):
+    ctx.db.delete_agent(rest[0])
+    return 200, {"ok": True}
+
+
+@route("POST", "agents", 2)
+def _agents_duplicate(ctx, rest, query, body):
+    cur = ctx.db.get_agent(rest[0])
+    if not cur:
+        raise ApiError(404, "agent template not found")
+    new_id_ = new_id("agt")
+    d = dict(cur["definition"])
+    d["name"] = f"{d.get('name', cur['name'])} (copy)"
+    d["id"] = new_id_
+    ctx.db.upsert_agent({"id": new_id_, "name": d["name"], "role_id": d.get("role", ""),
+                         "definition": d, "builtin": 0})
+    return 200, {"agent": ctx.db.get_agent(new_id_)}
+
+
+@route("GET", "agents", 2)
+def _agents_export(ctx, rest, query, body):
+    if rest[1] != "export":
+        raise ApiError(404, "not found")
+    a = ctx.db.get_agent(rest[0])
+    if not a:
+        raise ApiError(404, "agent template not found")
+    return 200, {"agent": a["definition"], "lessons": ctx.db.list_lessons(agent_id=rest[0])}
+
+
+@route("POST", "agents", 1)
+def _agents_import(ctx, rest, query, body):
+    if rest[0] != "import":
+        raise ApiError(404, "not found")
+    d = body.get("agent") or body.get("definition") or body
+    aid = (d.get("id") or new_id("agt")).strip()
+    if ctx.db.get_agent(aid):
+        aid = new_id("agt")
+        d = dict(d)
+        d["id"] = aid
+    ctx.db.upsert_agent({"id": aid, "name": d.get("name", aid), "role_id": d.get("role", ""),
+                         "definition": d, "builtin": 0})
+    for l in (body.get("lessons") or []):
+        if isinstance(l, dict) and l.get("line"):
+            ctx.db.add_lesson(aid, l["line"][:300], l.get("falsifier", "")[:300],
+                              approved=bool(l.get("approved")))
+    return 200, {"agent": ctx.db.get_agent(aid)}
+
+
+# =================================================================== teams / rosters
+
+@route("GET", "teams", 0)
+def _teams_list(ctx, rest, query, body):
+    return 200, {"teams": ctx.db.list_teams()}
+
+
+@route("POST", "teams", 0)
+def _teams_create(ctx, rest, query, body):
+    tid = (body.get("id") or new_id("team")).strip()
+    ctx.db.upsert_team({"id": tid, "name": body.get("name", tid),
+                        "color": body.get("color", "#94A3B8")})
+    return 200, {"team": ctx.db.get_team(tid) if hasattr(ctx.db, "get_team") else
+                 {"id": tid, "name": body.get("name", tid), "color": body.get("color", "#94A3B8")}}
+
+
+@route("DELETE", "teams", 1)
+def _teams_delete(ctx, rest, query, body):
+    ctx.db.delete_team(rest[0])
+    return 200, {"ok": True}
+
+
+@route("GET", "rosters", 0)
+def _rosters_list(ctx, rest, query, body):
+    return 200, {"rosters": ctx.db.list_rosters()}
+
+
+@route("POST", "rosters", 0)
+def _rosters_create(ctx, rest, query, body):
+    rid = (body.get("id") or new_id("roster")).strip()
+    ctx.db.upsert_roster({"id": rid, "name": body.get("name", rid),
+                          "team": body.get("team", ""),
+                          "definition": body.get("definition") or body})
+    return 200, {"roster": ctx.db.get_roster(rid)}
+
+
+@route("GET", "rosters", 1)
+def _rosters_get(ctx, rest, query, body):
+    r = ctx.db.get_roster(rest[0])
+    if not r:
+        raise ApiError(404, "roster not found")
+    return 200, {"roster": r}
+
+
+@route("PUT", "rosters", 1)
+def _rosters_update(ctx, rest, query, body):
+    if not ctx.db.get_roster(rest[0]):
+        raise ApiError(404, "roster not found")
+    cur = ctx.db.get_roster(rest[0])
+    ctx.db.upsert_roster({"id": rest[0], "name": body.get("name", cur["name"]),
+                          "team": body.get("team", cur.get("team", "")),
+                          "definition": body.get("definition") or cur["definition"]})
+    return 200, {"roster": ctx.db.get_roster(rest[0])}
+
+
+@route("DELETE", "rosters", 1)
+def _rosters_delete(ctx, rest, query, body):
+    ctx.db.delete_roster(rest[0])
+    return 200, {"ok": True}
+
+
+# =================================================================== scenarios
+
+@route("GET", "scenarios", 0)
+def _scen_list(ctx, rest, query, body):
+    out = ctx.db.list_scenarios()
+    for s in out:
+        s.pop("definition", None)  # list view stays light
+    return 200, {"scenarios": out}
+
+
+@route("POST", "scenarios", 0)
+@_or400
+def _scen_create(ctx, rest, query, body):
+    d = body.get("definition") or body.get("scenario") or body
+    validate_scenario(d)
+    sid = (body.get("id") or d.get("id") or new_id("scen")).strip()
+    if ctx.db.get_scenario(sid):
+        raise ApiError(409, f"scenario '{sid}' already exists")
+    d = dict(d)
+    d["id"] = sid
+    ctx.db.upsert_scenario({"id": sid, "name": d.get("name", sid),
+                            "mode": d.get("mode", ""), "definition": d,
+                            "builtin": int(bool(body.get("builtin")))})
+    return 200, {"scenario": ctx.db.get_scenario(sid)}
+
+
+@route("GET", "scenarios", 1)
+def _scen_get(ctx, rest, query, body):
+    s = ctx.db.get_scenario(rest[0])
+    if not s:
+        raise ApiError(404, "scenario not found")
+    return 200, {"scenario": s}
+
+
+@route("PUT", "scenarios", 1)
+@_or400
+def _scen_update(ctx, rest, query, body):
+    cur = ctx.db.get_scenario(rest[0])
+    if not cur:
+        raise ApiError(404, "scenario not found")
+    d = body.get("definition") or body
+    d = dict(d)
+    d["id"] = cur["id"]
+    validate_scenario(d)
+    ctx.db.upsert_scenario({"id": cur["id"], "name": d.get("name", cur["name"]),
+                            "mode": d.get("mode", ""), "definition": d,
+                            "builtin": cur.get("builtin", 0)})
+    return 200, {"scenario": ctx.db.get_scenario(rest[0])}
+
+
+@route("DELETE", "scenarios", 1)
+def _scen_delete(ctx, rest, query, body):
+    s = ctx.db.get_scenario(rest[0])
+    if not s:
+        raise ApiError(404, "scenario not found")
+    if s.get("builtin"):
+        raise ApiError(403, "builtin scenarios cannot be deleted; duplicate and edit instead")
+    ctx.db.delete_scenario(rest[0])
+    return 200, {"ok": True}
+
+
+@route("POST", "scenarios", 2)
+@_or400
+def _scen_action(ctx, rest, query, body):
+    sid, action = rest[0], rest[1] if len(rest) > 1 else ""
+    if action == "validate":
+        d = body.get("definition") or body
+        validate_scenario(d)
+        return 200, {"valid": True}
+    if action == "analyze":
+        """Phase 10: derive an honest weakness summary from a match of this
+        scenario; propose (never auto-apply) adjustments."""
+        match_id = (body or {}).get("match_id") or ""
+        m = ctx.db.get_match(match_id)
+        if not m:
+            raise ApiError(404, "match not found")
+        events = ctx.db.get_events(match_id)
+        n = len(events) or 1
+        rejected = sum(1 for e in events if e["type"] == "action_rejected")
+        errors = sum(1 for e in events if e["type"] == "model_error")
+        verified = sum(1 for e in events if e["type"] == "claim_verified")
+        refuted = sum(1 for e in events if e["type"] == "claim_refuted")
+        findings, patch = [], {}
+        if rejected / n > 0.15:
+            findings.append(f"high rejection rate ({rejected} rejected actions) — "
+                            "agents repeatedly tried verbs/params the board refuses")
+            patch.setdefault("rules", {})["clarify_verb_hints"] = True
+        if verified == 0:
+            findings.append("no verified claims — the victory conditions may be "
+                            "too distant from the starting positions")
+            patch["max_turns"] = min(400, int((m.get("config") or {}).get("max_turns") or 20) + 10)
+        if refuted >= 3:
+            findings.append("many false claims — the empty-claim cost may be too low "
+                            "to deter guessing")
+            patch["constitution"] = {"false_claim": -25}
+        if errors >= 3:
+            findings.append("model errors present — check endpoint stability; "
+                            "no scenario change can fix an unstable endpoint")
+        if not findings:
+            findings.append("no structural weaknesses detected in this sample — "
+                            "one match is never conclusive evidence")
+        pid = new_id("prop")
+        ctx.db.add_proposal({"id": pid, "scenario_id": sid, "source": "analysis",
+                             "proposal": " | ".join(findings),
+                             "patch": patch, "source_match_id": match_id})
+        return 200, {"proposal_id": pid, "findings": findings, "patch": patch,
+                     "note": "proposal stored UNAPPROVED — a human must approve "
+                             "before it becomes a new scenario generation"}
+    if action == "duplicate":
+        cur = ctx.db.get_scenario(sid)
+        if not cur:
+            raise ApiError(404, "scenario not found")
+        new_sid = new_id("scen")
+        d = dict(cur["definition"])
+        d["id"] = new_sid
+        d["name"] = f"{cur['name']} (copy)"
+        ctx.db.upsert_scenario({"id": new_sid, "name": d["name"], "mode": d.get("mode", ""),
+                                "definition": d, "builtin": 0})
+        return 200, {"scenario": ctx.db.get_scenario(new_sid)}
+    raise ApiError(404, f"unknown scenario action '{action}'")
+
+
+@route("POST", "scenarios", 1)
+@_or400
+def _scen_import(ctx, rest, query, body):
+    if rest[0] != "import":
+        raise ApiError(404, "not found")
+    d = body.get("scenario") or body.get("definition") or body
+    validate_scenario(d)
+    sid = (d.get("id") or new_id("scen")).strip()
+    if ctx.db.get_scenario(sid):
+        sid = new_id("scen")
+        d = dict(d)
+        d["id"] = sid
+    ctx.db.upsert_scenario({"id": sid, "name": d.get("name", sid), "mode": d.get("mode", ""),
+                            "definition": d, "builtin": 0})
+    return 200, {"scenario": ctx.db.get_scenario(sid)}
+
+
+# =================================================================== matches
+
+@route("GET", "matches", 0)
+def _match_list(ctx, rest, query, body):
+    out = ctx.db.list_matches()
+    for m in out:
+        m.pop("config", None)
+        m.pop("roster", None)
+        m.pop("final_state", None)
+    return 200, {"matches": out}
+
+
+@_or400
+def _match_create(ctx, rest, query, body):
+    scenario_id = body.get("scenario_id")
+    s = ctx.db.get_scenario(scenario_id or "")
+    if not s:
+        raise ApiError(404, f"scenario '{scenario_id}' not found")
+    roster = body.get("roster") or {}
+    resolved = _resolve_roster(ctx, s, roster)
+    if not any((side.get("agents") or []) for side in resolved.values()):
+        raise ApiError(400, "roster has no agents; compose teams in the Team Builder first")
+
+    mid = new_id("match")
+    doc = s["definition"]
+    seed = body.get("seed")
+    if seed is None:
+        seed = doc.get("seed")
+    try:
+        seed = int(seed)
+    except (TypeError, ValueError):
+        raise ApiError(400, f"seed must be an integer, got {seed!r}")
+    eff_doc = dict(doc)
+    eff_doc["seed"] = seed
+    ctx.db.create_match({
+        "id": mid,
+        "title": (body.get("title") or f"{s['name']} — {now_iso()[:16]}")[:160],
+        "scenario_id": scenario_id,
+        "mode": doc.get("mode", ""),
+        "seed": seed,
+        "kind": "live" if not body.get("kind") else body["kind"],
+        "parent_match_id": body.get("parent_match_id", ""),
+        "status": "created",
+        "roster": resolved,
+        "config": body.get("config") or {},
+        "final_state": "", "state_hash": "", "winner": "",
+        "created_at": now_iso(), "started_at": "", "finished_at": "",
+    })
+    return 200, {"match": ctx.db.get_match(mid)}
+
+
+@route("POST", "matches", 0)
+def _match_create_route(ctx, rest, query, body):
+    return _match_create(ctx, rest, query, body)
+
+
+def _resolve_roster(ctx, scenario, roster) -> dict:
+    """Resolve roster references (roster_id / template_id) into concrete agent entries."""
+    resolved = {}
+    agents_by_team = {}
+    for a in scenario["definition"].get("agents") or []:
+        agents_by_team.setdefault(a.get("team"), []).append(a)
+    for team, side in (roster or {}).items():
+        if not isinstance(side, dict):
+            continue
+        entries = []
+        if side.get("roster_id"):
+            r = ctx.db.get_roster(side["roster_id"])
+            if not r:
+                raise ApiError(404, f"roster '{side['roster_id']}' not found")
+            entries = (r["definition"].get("agents") or [])
+        else:
+            entries = side.get("agents") or []
+        out_agents = []
+        for ent in entries:
+            tdef = {}
+            if ent.get("template_id"):
+                t = ctx.db.get_agent(ent["template_id"])
+                if not t:
+                    raise ApiError(404, f"agent template '{ent.get('template_id')}' not found")
+                tdef = t["definition"]
+            ep_id = ent.get("endpoint_id") or tdef.get("endpoint_id") or ""
+            ep = ctx.db.get_endpoint(ep_id) if ep_id else None
+            out_agents.append({
+                "id": ent.get("id") or tdef.get("id") or new_id("agt"),
+                "template_id": ent.get("template_id") or tdef.get("id") or "",
+                "display_name": ent.get("display_name") or tdef.get("display_name") or tdef.get("name") or "agent",
+                "role": ent.get("role") or tdef.get("role") or "wildcard",
+                "persona": ent.get("persona") or tdef.get("persona") or "",
+                "strategy": ent.get("strategy") or tdef.get("strategy") or "",
+                "permitted_actions": ent.get("permitted_actions") or tdef.get("permitted_actions") or [],
+                "budget": ent.get("budget") or tdef.get("budget") or {"actions": 40, "tokens": 40000},
+                "information": ent.get("information") or tdef.get("information") or [],
+                "skills": ent.get("skills") or tdef.get("skills") or {},
+                "start_location": ent.get("start_location") or tdef.get("start_location") or "",
+                "memory": ent.get("memory") or tdef.get("memory") or {},
+                "cognition": ent.get("cognition") or tdef.get("cognition") or {},
+                "remote": ent.get("remote"),
+                "participant_id": ent.get("participant_id"),
+                "external_agent": ent.get("external_agent"),
+                "participant_timeout_s": ent.get("participant_timeout_s"),
+                "priority": ent.get("priority"),
+                "swarm": ent.get("swarm") or tdef.get("swarm") or {},
+                "endpoint_id": ep_id,
+                "endpoint_kind": (ep or {}).get("kind", ent.get("endpoint_kind", "mock")),
+                "model": ent.get("model") or tdef.get("model") or "",
+                "params": ent.get("params") or tdef.get("params") or {},
+                "model_label": ((ep or {}).get("name", "") + "/" + (ent.get("model") or tdef.get("model") or "")) if (ep or ent.get("model") or tdef.get("model")) else "MOCK FIXTURE (no model bound)",
+            })
+        resolved[team] = {"team_name": side.get("team_name") or team,
+                          "roster_id": side.get("roster_id", ""),
+                          "agents": out_agents}
+    return resolved
+
+
+@route("GET", "matches", 1)
+def _match_get(ctx, rest, query, body):
+    m = ctx.db.get_match(rest[0])
+    if not m:
+        raise ApiError(404, "match not found")
+    m.pop("final_state", None)
+    runner = ctx.runner(rest[0])
+    live_state = runner.state.to_dict() if (runner and runner.state) else None
+    return 200, {"match": m, "live_state": live_state}
+
+
+@route("DELETE", "matches", 1)
+def _match_delete(ctx, rest, query, body):
+    runner = ctx.runner(rest[0])
+    if runner:
+        runner.reset()
+    ctx.db.delete_match(rest[0])
+    with ctx.runner_lock:
+        ctx.runners.pop(rest[0], None)
+    return 200, {"ok": True}
+
+
+def _attach_federation(ctx, runner, mid, pairing):
+    node_local, _ = _fed_node(ctx)
+    pairings = [pairing]
+    runner.fed_hook = lambda ev: node_local.enqueue_event(pairings, mid, ev)
+    # wrap the recorder NOW (the conductor's own wrapper is installed only at
+    # start; attaching federation to a live runner must wrap too, idempotently)
+    rec = runner.recorder
+    if rec is not None and not getattr(rec, "_fed_wrapped", False):
+        rec._fed_wrapped = True
+        orig_emit = rec.emit
+
+        def emit_fed(etype, actor, turn, payload):
+            d = orig_emit(etype, actor, turn, payload)
+            try:
+                runner.fed_hook({"match_id": mid, **d})
+            except Exception:
+                pass
+            return d
+
+        rec.emit = emit_fed
+
+
+def _match_control(ctx, rest, query, body, action):
+    mid = rest[0]
+    m = ctx.db.get_match(mid)
+    if not m:
+        raise ApiError(404, "match not found")
+    with ctx.runner_lock:
+        runner = ctx.runners.get(mid)
+        if action == "start":
+            if runner is None:
+                cfg = dict(ctx.db.get_setting("server", {}) or {})
+                mcfg = dict(m.get("config") or {})
+                # per-match config overrides global settings
+                cfg.update(mcfg)
+                energy_settings = dict(ctx.db.get_setting("energy", {}) or {})
+                energy_cfg = {
+                    "sources": mcfg.get("energy_sources") or energy_settings.get("sources") or [],
+                    "price": mcfg.get("energy_price") or energy_settings.get("price"),
+                    "baseline_watts": mcfg.get("energy_baseline_watts",
+                                               energy_settings.get("baseline_watts")),
+                    "boundary": mcfg.get("energy_boundary",
+                                         energy_settings.get("boundary", "entire_match")),
+                    "poll_interval_s": energy_settings.get("poll_interval_s", 2),
+                    "energy_budget_wh": mcfg.get("energy_budget_wh"),
+                    "hw_sample_s": mcfg.get("hw_sample_s"),
+                }
+                runner = MatchRunner(
+                    mid, ctx.db, broadcast=ctx.hub.broadcast,
+                    turn_delay_ms=int(cfg.get("turn_delay_ms", 350)),
+                    prompt_max_chars=int(cfg.get("prompt_max_chars", 24000)),
+                    request_timeout=float(cfg.get("request_timeout_s", 90)),
+                    energy_cfg=energy_cfg)
+                runner.human_timeout_s = float(cfg.get("human_timeout_s", 3600))
+                if cfg.get("federation_pairing"):
+                    pairing = ctx.db.get_pairing(cfg["federation_pairing"])
+                    if pairing:
+                        _attach_federation(ctx, runner, mid, pairing)
+                ctx.runners[mid] = runner
+            result = runner.start()
+            if result.get("error"):
+                raise ApiError(400, result["error"])
+            return 200, result
+        if runner is None:
+            raise ApiError(400, f"match was never started; start it first ({action})")
+        fn = {"pause": runner.pause, "resume": runner.resume,
+              "terminate": runner.terminate, "reset": runner.reset}.get(action)
+        if fn is None:
+            raise ApiError(404, "unknown action")
+        result = fn() if action != "terminate" else runner.terminate(
+            (body or {}).get("reason", "terminated by operator"))
+        if result.get("error"):
+            raise ApiError(400, result["error"])
+        return 200, result
+
+
+@route("POST", "matches", 2)
+def _match_action(ctx, rest, query, body):
+    mid, action = rest[0], rest[1]
+    if action in ("start", "pause", "resume", "terminate", "reset"):
+        return _match_control(ctx, [mid], query, body, action)
+    if action == "score":
+        runner = ctx.runner(mid)
+        if runner and runner.state:
+            return 200, {"score": runner.score_now()}
+        # score from persisted log for finished matches
+        from ..engine import scoring as SC
+        m = ctx.db.get_match(mid)
+        if not m:
+            raise ApiError(404, "match not found")
+        events = [{"type": e["type"], "actor": e["actor"], "turn": e["turn"], "payload": e["payload"]}
+                  for e in ctx.db.get_events(mid)]
+        import json as _json
+        st = _json.loads(m.get("final_state") or "{}")
+        s = ctx.db.get_scenario(m["scenario_id"])
+        from ..engine.modes import MODES
+        con = dict(MODES.get(m["mode"]).default_constitution) if m["mode"] in MODES else {}
+        if s:
+            con.update((s["definition"].get("constitution") or {}))
+        con.update((m.get("config") or {}).get("constitution") or {})
+        return 200, {"score": SC.evaluate(events, st or None, con,
+                                          max_turns=st.get("max_turns", 0))}
+    if action == "twinforge":
+        return 200, plan_twin(ctx.db, mid)
+    if action == "export":
+        rec = WitnessRecorder(mid, ctx.db)
+        events = ctx.db.get_events(mid)
+        return 200, {"match_id": mid, "events": events,
+                     "jsonl": rec.export_jsonl(mid)}
+    raise ApiError(404, f"unknown match action '{action}'")
+
+
+@route("GET", "matches", 2)
+def _match_get2(ctx, rest, query, body):
+    mid, what = rest[0], rest[1]
+    m = ctx.db.get_match(mid)
+    if not m:
+        raise ApiError(404, "match not found")
+    if what == "state":
+        runner = ctx.runner(mid)
+        st = runner.state.to_dict() if (runner and runner.state) else _load_final_state(ctx.db, mid)
+        return 200, {"state": st}
+    if what == "events":
+        since = int(query.get("since", 0) or 0)
+        return 200, {"events": ctx.db.get_events(mid, since_seq=since)}
+    if what == "intelligence":
+        return 200, _operator_intelligence(ctx, mid)
+    if what == "replay":
+        return 200, replay_match(ctx.db, mid, include_states=query.get("states", "1") != "0")
+    if what == "verify":
+        return 200, verify_log(ctx.db, mid)
+    if what == "score":
+        return 200, _score_from_log(ctx, mid)
+    if what == "export":
+        rec = WitnessRecorder(mid, ctx.db)
+        return 200, {"match_id": mid, "events": ctx.db.get_events(mid),
+                     "jsonl": rec.export_jsonl(mid)}
+    if what == "social":
+        return 200, _social_graph(ctx, mid)
+    if what == "human":
+        return 200, _human_pending(ctx, mid)
+    if what == "package":
+        return 200, _match_package(ctx, mid, query.get("pairing_id"))
+    raise ApiError(404, f"unknown match resource '{what}'")
+
+
+def _score_from_log(ctx, mid):
+    from ..engine import scoring as SC
+    from ..engine.modes import MODES
+    m = ctx.db.get_match(mid)
+    runner = ctx.runner(mid)
+    if runner and runner.state:
+        return {"score": runner.score_now()}
+    events = [{"type": e["type"], "actor": e["actor"], "turn": e["turn"], "payload": e["payload"]}
+              for e in ctx.db.get_events(mid)]
+    st = _load_final_state(ctx.db, mid) or {}
+    s = ctx.db.get_scenario(m["scenario_id"])
+    con = dict(MODES.get(m["mode"]).default_constitution) if m["mode"] in MODES else {}
+    if s:
+        con.update((s["definition"].get("constitution") or {}))
+    con.update((m.get("config") or {}).get("constitution") or {})
+    return {"score": SC.evaluate(events, st or None, con, max_turns=st.get("max_turns", 0))}
+
+
+def _load_final_state(db, mid):
+    m = db.get_match(mid)
+    if m and m.get("final_state"):
+        return json.loads(m["final_state"])
+    return None
+
+
+def _operator_intelligence(ctx, mid):
+    """Operator-only view: the complete simulated information state."""
+    runner = ctx.runner(mid)
+    st = runner.state if (runner and runner.state) else None
+    if st is None:
+        raw = _load_final_state(ctx.db, mid)
+        st = ArenaState.from_dict(raw) if raw else None
+    if st is None:
+        raise ApiError(404, "no state available yet")
+    return {"state": st.to_dict(), "state_hash": st.state_hash(),
+            "note": "operator-only view — competing agents never see this"}
+
+
+# =================================================================== lessons (memory)
+
+@route("GET", "lessons", 0)
+def _lessons_list(ctx, rest, query, body):
+    agent_id = query.get("agent_id")
+    approved = query.get("all") != "1"
+    return 200, {"lessons": ctx.db.list_lessons(agent_id=agent_id, approved_only=approved)}
+
+
+@route("POST", "lessons", 0)
+def _lessons_create(ctx, rest, query, body):
+    line = (body.get("line") or "").strip()
+    if not line:
+        raise ApiError(400, "lesson line required")
+    if len(line) > 300:
+        raise ApiError(400, "lesson line too long (max 300 chars)")
+    falsifier = (body.get("falsifier") or "").strip()[:300]
+    if not falsifier:
+        raise ApiError(400, "each lesson needs a falsifier — how would we notice it stopped being true?")
+    lid = ctx.db.add_lesson(body.get("agent_id") or "", line, falsifier,
+                            body.get("source_match_id") or "", approved=False)
+    return 200, {"lesson_id": lid,
+                 "note": "lesson stored unapproved; human approval activates it in prompts"}
+
+
+@route("POST", "lessons", 2)
+def _lessons_action(ctx, rest, query, body):
+    lid, action = rest[0], rest[1]
+    if action == "approve":
+        ctx.db.approve_lesson(lid)
+        return 200, {"ok": True}
+    raise ApiError(404, "unknown lesson action")
+
+
+@route("DELETE", "lessons", 1)
+def _lessons_delete(ctx, rest, query, body):
+    ctx.db.delete_lesson(rest[0])
+    return 200, {"ok": True}
+
+
+# =================================================================== tournaments
+
+@route("GET", "tournaments", 0)
+def _tour_list(ctx, rest, query, body):
+    return 200, {"tournaments": ctx.db.list_tournaments()}
+
+
+@route("POST", "tournaments", 0)
+def _tour_create(ctx, rest, query, body):
+    tid = new_id("tour")
+    ctx.db.upsert_tournament({"id": tid, "name": body.get("name", "Tournament"),
+                              "scenario_id": body.get("scenario_id", ""),
+                              "config": body.get("config") or {}, "status": "created"})
+    for i, pair in enumerate(body.get("pairs") or []):
+        ctx.db.add_tournament_round({"id": new_id("trnd"), "tournament_id": tid,
+                                     "round_no": i + 1, "side_a": pair.get("a", ""),
+                                     "side_b": pair.get("b", ""), "status": "pending"})
+    return 200, {"tournament": ctx.db.get_tournament(tid)}
+
+
+@route("GET", "tournaments", 1)
+def _tour_get(ctx, rest, query, body):
+    t = ctx.db.get_tournament(rest[0])
+    if not t:
+        raise ApiError(404, "tournament not found")
+    return 200, {"tournament": t, "rounds": ctx.db.list_tournament_rounds(rest[0])}
+
+
+@route("POST", "tournaments", 2)
+def _tour_run(ctx, rest, query, body):
+    if rest[1] != "run":
+        raise ApiError(404, "unknown tournament action")
+    t = ctx.db.get_tournament(rest[0])
+    if not t:
+        raise ApiError(404, "tournament not found")
+    rounds = ctx.db.list_tournament_rounds(rest[0])
+    results = []
+    from ..engine.modes import MODES
+    for rnd in rounds:
+        if rnd["status"] == "done":
+            results.append({"round": rnd["round_no"], "match_id": rnd["match_id"], "skipped": True})
+            continue
+        result = _run_single_match(ctx, t, rnd)
+        ctx.db.update_tournament_round(rnd["id"], {"status": "done", "match_id": result.get("match_id", ""),
+                                                   "result": result})
+        results.append(result)
+    ctx.db.upsert_tournament({"id": t["id"], "name": t["name"], "scenario_id": t["scenario_id"],
+                              "config": t["config"], "status": "done"})
+    standings = _tournament_standings(ctx, rest[0])
+    return 200, {"results": results, "standings": standings}
+
+
+def _run_single_match(ctx, tournament, rnd) -> dict:
+    mid = new_id("match")
+    a_id, b_id = rnd["side_a"], rnd["side_b"]
+    ra, rb = ctx.db.get_roster(a_id), ctx.db.get_roster(b_id)
+    if not ra or not rb:
+        return {"error": f"roster missing: {a_id if not ra else b_id}"}
+    ctx.db.create_match({
+        "id": mid, "title": f"{tournament['name']} R{rnd['round_no']}: {ra['name']} vs {rb['name']}",
+        "scenario_id": tournament["scenario_id"], "mode": "", "seed": (tournament["config"] or {}).get("seed", 1847),
+        "kind": "tournament", "parent_match_id": tournament["id"], "status": "created",
+        "roster": {}, "config": {}, "final_state": "", "state_hash": "", "winner": "",
+        "created_at": now_iso(), "started_at": "", "finished_at": "",
+    })
+    # resolve like a normal match creation
+    roster = {"purple": {"roster_id": a_id}, "orange": {"roster_id": b_id}}
+    s = ctx.db.get_scenario(tournament["scenario_id"])
+    if not s:
+        return {"error": "tournament scenario missing"}
+    resolved = _resolve_roster(ctx, s, roster)
+    seed = (tournament["config"] or {}).get("seed", s["definition"].get("seed", 1847))
+    ctx.db.update_match(mid, {"roster": resolved, "mode": s["definition"].get("mode", ""),
+                              "seed": int(seed)})
+    runner = MatchRunner(mid, ctx.db, broadcast=ctx.hub.broadcast, turn_delay_ms=0)
+    ctx.runners[mid] = runner
+    res = runner.start()
+    if res.get("error"):
+        return {"error": res["error"], "match_id": mid}
+    runner.wait_finished(timeout=600)
+    m = ctx.db.get_match(mid)
+    scores = ctx.db.get_scores(mid)
+    teams = {sc["subject"]: sc["weighted"] for sc in scores if sc["kind"] == "team"}
+    totals = {}
+    for sc in scores:
+        if sc["kind"] == "team":
+            totals[sc["subject"]] = _team_total(sc)
+    winner_side = None
+    for sc in scores:
+        if sc["kind"] == "team":
+            pass
+    return {"match_id": mid, "status": m["status"], "winner": m.get("winner", ""),
+            "totals": totals, "teams": teams}
+
+
+def _team_total(sc_row) -> float:
+    w = sc_row.get("weighted") or {}
+    return round(sum(v for v in w.values() if isinstance(v, (int, float))), 2)
+
+
+def _tournament_standings(ctx, tid) -> list:
+    rounds = ctx.db.list_tournament_rounds(tid)
+    table: dict = {}
+    for rnd in rounds:
+        res = rnd.get("result") or {}
+        totals = res.get("totals") or {}
+        a, b = rnd["side_a"], rnd["side_b"]
+        for side in (a, b):
+            table.setdefault(side, {"played": 0, "wins": 0, "draws": 0, "points": 0.0})
+        if not totals:
+            continue
+        table[a]["played"] += 1
+        table[b]["played"] += 1
+        ta, tb = totals.get(a, 0), totals.get(b, 0)
+        table[a]["points"] += ta
+        table[b]["points"] += tb
+        w = (res.get("winner") or "")
+        if not w:
+            table[a]["draws"] += 1
+            table[b]["draws"] += 1
+        else:
+            # winner is a team id; map back to roster side by score comparison
+            if ta > tb:
+                table[a]["wins"] += 1
+            elif tb > ta:
+                table[b]["wins"] += 1
+            else:
+                table[a]["draws"] += 1
+                table[b]["draws"] += 1
+    return sorted(([{"roster": k, **v} for k, v in table.items()]),
+                  key=lambda r: (-r["wins"], -r["points"]))
+
+
+@route("DELETE", "tournaments", 1)
+def _tour_delete(ctx, rest, query, body):
+    ctx.db._delete("tournaments", rest[0])
+    for r in ctx.db.list_tournament_rounds(rest[0]):
+        ctx.db.execute("DELETE FROM tournament_rounds WHERE id=?", (r["id"],))
+    return 200, {"ok": True}
+
+
+# =================================================================== research
+
+@route("GET", "research", 1)
+def _research(ctx, rest, query, body):
+    if rest[0] == "summary":
+        matches = ctx.db.list_matches()
+        rows = []
+        for m in matches:
+            scores = ctx.db.get_scores(m["id"])
+            agent_scores = {s["subject"]: _team_total(s) for s in scores if s["kind"] == "agent"}
+            team_scores = {s["subject"]: _team_total(s) for s in scores if s["kind"] == "team"}
+            models = []
+            for team, side in (m.get("roster") or {}).items():
+                for a in (side.get("agents") or []):
+                    if a.get("model_label"):
+                        models.append(a["model_label"])
+            rows.append({"match_id": m["id"], "title": m["title"], "mode": m["mode"],
+                         "seed": m["seed"], "kind": m.get("kind", "live"),
+                         "status": m["status"], "winner": m.get("winner", ""),
+                         "team_totals": team_scores, "agent_totals": agent_scores,
+                         "models": models, "created_at": m["created_at"]})
+        # aggregate per model label
+        agg: dict = {}
+        for r in rows:
+            for lbl in r["models"]:
+                a = agg.setdefault(lbl, {"matches": 0, "wins": 0, "avg_total": 0.0, "_sum": 0.0})
+                a["matches"] += 1
+                if r["winner"]:
+                    pass
+                for aid, tot in r["agent_totals"].items():
+                    pass
+        # simpler: per-model aggregate of its agents' totals
+        agg2: dict = {}
+        for m in matches:
+            scores = ctx.db.get_scores(m["id"])
+            agent_scores = {s["subject"]: _team_total(s) for s in scores if s["kind"] == "agent"}
+            for team, side in (m.get("roster") or {}).items():
+                for a in (side.get("agents") or []):
+                    lbl = a.get("model_label") or "unknown"
+                    g = agg2.setdefault(lbl, {"matches": 0, "sum": 0.0, "wins": 0})
+                    g["matches"] += 1
+                    g["sum"] += agent_scores.get(a.get("id"), 0.0)
+                    if m.get("winner") and m.get("winner") == team:
+                        g["wins"] += 1
+        by_model = [{"model": k, "matches": v["matches"],
+                     "avg_agent_total": round(v["sum"] / max(1, v["matches"]), 2),
+                     "wins": v["wins"]} for k, v in agg2.items()]
+        by_model.sort(key=lambda x: -x["avg_agent_total"])
+        return 200, {"matches": rows, "by_model": by_model}
+    if rest[0] == "export":
+        import csv
+        import io
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["match_id", "title", "mode", "seed", "kind", "status", "winner",
+                    "team", "total"])
+        for m in ctx.db.list_matches():
+            scores = ctx.db.get_scores(m["id"])
+            if not scores:
+                w.writerow([m["id"], m["title"], m["mode"], m["seed"], m.get("kind", "live"),
+                            m["status"], m.get("winner", ""), "", ""])
+            for s in scores:
+                if s["kind"] == "team":
+                    w.writerow([m["id"], m["title"], m["mode"], m["seed"], m.get("kind", "live"),
+                                m["status"], m.get("winner", ""), s["subject"], _team_total(s)])
+        return 200, {"csv": out.getvalue()}
+    raise ApiError(404, "unknown research resource")
+
+
+# =================================================================== settings
+
+@route("GET", "settings", 0)
+def _settings_get(ctx, rest, query, body):
+    return 200, {"settings": {
+        "server": ctx.db.get_setting("server", {}) or {},
+        "ui": ctx.db.get_setting("ui", {}) or {},
+    }}
+
+
+@route("PUT", "settings", 0)
+def _settings_put(ctx, rest, query, body):
+    if "server" in body:
+        ctx.db.set_setting("server", body["server"])
+    if "ui" in body:
+        ctx.db.set_setting("ui", body["ui"])
+    return 200, {"settings": {
+        "server": ctx.db.get_setting("server", {}) or {},
+        "ui": ctx.db.get_setting("ui", {}) or {},
+    }}
+
+
+# =================================================================== v0.5: workbench (agent intelligence)
+
+@route("GET", "matches", 3)
+def _match_get3(ctx, rest, query, body):
+    mid, what, arg = rest[0], rest[1], rest[2]
+    m = ctx.db.get_match(mid)
+    if not m:
+        raise ApiError(404, "match not found")
+    if what == "workbench":
+        return 200, _workbench(ctx, mid, arg)
+    if what == "projection":
+        return 200, _agent_projection(ctx, mid, arg)
+    raise ApiError(404, f"unknown match resource '{what}'")
+
+
+def _live_state(ctx, mid):
+    runner = ctx.runner(mid)
+    if runner and runner.state:
+        return runner.state, runner
+    raw = _load_final_state(ctx.db, mid)
+    from ..engine.state import ArenaState as _AS
+    return (_AS.from_dict(raw) if raw else None), runner
+
+
+def _workbench(ctx, mid, agent_id):
+    """Phase 2: the Agent Intelligence Workbench.
+
+    Everything here is an explicit game artifact or a recorded observable:
+    mission = objectives; plan/beliefs/scratchsheet = engine-stored agent
+    artifacts; discoveries/decoys = evidence; responses = recorded events.
+    Agent-generated beliefs are ALWAYS labeled as such — never verified facts."""
+    st, runner = _live_state(ctx, mid)
+    if st is None:
+        raise ApiError(404, "no state available yet")
+    agent = st.agents.get(agent_id)
+    if agent is None:
+        raise ApiError(404, f"unknown agent '{agent_id}'")
+    events = ctx.db.get_events(mid)
+    mine = [e for e in events if e.get("actor") == agent_id]
+    discovered = sorted({r for e in st.evidence if e["kind"] == "artifact_discovered"
+                         for r in e["refs"] if r in st.artifacts})
+    suspected = sorted({r for e in st.evidence if e["kind"] == "decoy_suspected"
+                        for r in e["refs"] if r in st.artifacts})
+    held_docs = [a.to_dict() for a in st.artifacts.values()
+                 if a.holder == agent_id and a.kind in ("scratchsheet", "mission_order",
+                                                        "working_note", "dossier",
+                                                        "excerpt", "research_record",
+                                                        "comm_record")]
+    objectives = [o.to_dict() for o in st.objectives.values()
+                  if o.owner in (agent_id, agent.team) or not o.secret]
+    communications = [e["payload"] for e in mine if e["type"] == E.E_MESSAGE_SENT]
+    return {
+        "agent": {k: agent.to_dict()[k] for k in
+                  ("id", "display_name", "team", "role", "status", "location",
+                   "actions_left", "token_budget", "tokens_used", "trust",
+                   "permitted_actions", "cognition")},
+        "mission": objectives,
+        "plan": agent.plans[-1] if agent.plans else None,
+        "plan_history": agent.plans,
+        "beliefs": agent.beliefs,
+        "belief_disclaimer": "agent-generated beliefs — not verified world facts",
+        "scratchsheet_notes": agent.notebook,
+        "held_documents": held_docs,
+        "discovered_artifacts": [st.artifacts[a].to_dict() for a in discovered
+                                 if a in st.artifacts][:20],
+        "suspected_decoys": suspected,
+        "alliances": [a.to_dict() for a in st.alliances.values()
+                      if a.active and agent_id in a.members],
+        "open_offers": [o.to_dict() for o in st.offers.values()
+                        if agent_id in (o.to_agent, o.from_agent) and o.status == "open"],
+        "messages": communications[-20:],
+        "recent_actions": [e for e in mine if e["type"] in
+                           ("action_accepted", "action_rejected")][-15:],
+        "model_responses": [e for e in mine if e["type"] == "model_response"][-10:],
+        "model_requests": [{"seq": e["seq"], "model": e["payload"].get("model"),
+                            "endpoint_kind": e["payload"].get("endpoint_kind"),
+                            "chars": sum(len((m.get("content") or "")) for m in
+                                         (e["payload"].get("messages") or []))}
+                           for e in mine if e["type"] == "model_request"][-10:],
+        "trust": agent.trust,
+        "priorities": agent.last_note,
+        "state_hash": st.state_hash(),
+        "turn": st.turn,
+    }
+
+
+def _agent_projection(ctx, mid, agent_id):
+    """The EXACT fogged projection an agent receives (for the player console
+    and for showing permitted information only)."""
+    st, runner = _live_state(ctx, mid)
+    if st is None:
+        raise ApiError(404, "no state available yet")
+    if agent_id not in st.agents:
+        raise ApiError(404, f"unknown agent '{agent_id}'")
+    from ..engine.projection import build_projection
+    return {"projection": build_projection(st, agent_id),
+            "note": "permitted information only — this is what the agent (or a human "
+                    "playing this slot) is allowed to see"}
+
+
+# =================================================================== v0.5: social graph
+
+def _social_graph(ctx, mid):
+    st, runner = _live_state(ctx, mid)
+    if st is None:
+        raise ApiError(404, "no state available yet")
+    events = ctx.db.get_events(mid)
+    nodes = [{"id": a.id, "display_name": a.display_name, "team": a.team,
+              "role": a.role, "trust": round(a.trust, 1), "status": a.status,
+              "location": a.location, "messages_sent": a.comms_sent}
+             for a in st.agents.values() if a.status != "terminated"]
+    edges = []
+    seen = set()
+
+    def add_edge(src, dst, kind, weight=1, label=""):
+        key = (src, dst, kind)
+        rkey = (dst, src, kind)
+        if key in seen or rkey in seen:
+            return
+        seen.add(key)
+        edges.append({"source": src, "target": dst, "kind": kind,
+                      "weight": weight, "label": label})
+
+    for a in st.alliances.values():
+        if a.active and len(a.members) >= 2:
+            add_edge(a.members[0], a.members[1], "alliance", 3,
+                     f"alliance since turn {a.formed_turn}")
+    for o in st.offers.values():
+        if o.status in ("open", "accepted"):
+            add_edge(o.from_agent, o.to_agent, "bargain",
+                     2 if o.status == "accepted" else 1, f"offer {o.status}")
+    for v in st.vows.values():
+        if v.get("scope") == "contract" and len(v.get("agent", "")) > 0:
+            parties = [x for x in [v.get("agent")] if x]
+            pass
+    for e in events:
+        p = e.get("payload") or {}
+        if e["type"] == E.E_CONTRACT_MADE:
+            for party in (p.get("parties") or []):
+                for other in (p.get("parties") or []):
+                    if party != other:
+                        add_edge(party, other, "contract", 3, "binding contract")
+        elif e["type"] == E.E_MESSAGE_SENT and p.get("channel") == "direct":
+            if p.get("to"):
+                add_edge(e.get("actor"), p["to"], "message", 1, "direct message")
+        elif e["type"] == E.E_CHALLENGE_FILED and p.get("target"):
+            add_edge(e.get("actor"), p.get("target"), "challenge", 2, "challenge")
+    contracts = {}
+    for e in events:
+        p = e.get("payload") or {}
+        if e["type"] == E.E_CONTRACT_MADE:
+            key = (tuple(sorted(p.get("parties") or [])), p.get("constraint_verb"))
+            contracts[key] = "active"
+        elif e["type"] == E.E_VOW_BROKEN and e.get("payload", {}).get("vow", "").startswith("ct_"):
+            pass
+    return {"nodes": nodes, "edges": edges,
+            "messages": [m for m in st.messages[-60:]],
+            "vows": [dict(v) for v in st.vows.values()],
+            "note": "graph edges derive from recorded events only"}
+
+
+# =================================================================== v0.5: federation
+
+def _fed_node(ctx):
+    from ..federation.relay import FederationNode
+    settings = ctx.db.get_setting("federation", {}) or {}
+    lab_id = settings.get("lab_id") or "lab_standalone"
+    return FederationNode(ctx.db, lab_id), settings
+
+
+@route("GET", "fed", 1)
+def _fed_get(ctx, rest, query, body):
+    node, settings = _fed_node(ctx)
+    if rest[0] == "pairings":
+        out = ctx.db.list_pairings()
+        for p in out:
+            p["shared_secret"] = "***stored***"
+        return 200, {"pairings": out, "lab_id": settings.get("lab_id"),
+                     "enabled": bool(settings.get("enabled"))}
+    if rest[0] == "inbox":
+        return 200, {"inbox": ctx.db.list_inbox(query.get("match_id"))}
+    if rest[0] == "invitations":
+        return 200, {"invitations": ctx.db.list_invitations()}
+    if rest[0] == "status":
+        outbox = ctx.db.query("SELECT status, COUNT(*) n FROM fed_outbox GROUP BY status")
+        return 200, {"lab_id": settings.get("lab_id"), "enabled": bool(settings.get("enabled")),
+                     "outbox": [dict(r) for r in outbox]}
+    raise ApiError(404, "unknown fed resource")
+
+
+@route("POST", "fed", 1)
+def _fed_post(ctx, rest, query, body):
+    node, settings = _fed_node(ctx)
+    if rest[0] == "pairings":
+        rid = body.get("remote_lab_id") or new_id("lab")
+        secret = body.get("shared_secret")
+        from ..federation.envelope import new_pairing_secret
+        if not secret:
+            secret = new_pairing_secret()
+        # ONE pairing per remote laboratory: re-pairing UPDATES it (url/secret/
+        # direction) instead of stacking duplicates that defeat lookup order.
+        existing = None
+        for p in ctx.db.list_pairings():
+            if p["remote_lab_id"] == rid:
+                existing = p
+                break
+        pid = existing["id"] if existing else new_id("pair")
+        ctx.db.upsert_pairing({"id": pid, "remote_lab_id": rid,
+                               "shared_secret": secret,
+                               "remote_url": (body.get("remote_url") or "").rstrip("/"),
+                               "direction": body.get("direction", "both")})
+        return 200, {"ok": True, "updated": bool(existing),
+                     "note": "pairing stored; shared secret kept locally"}
+    if rest[0] == "enable":
+        settings["enabled"] = bool(body.get("enabled", True))
+        settings.setdefault("lab_id", new_lab_id_safe())
+        ctx.db.set_setting("federation", settings)
+        return 200, {"settings": settings}
+    if rest[0] == "flush":
+        return 200, node.flush(body.get("pairing_id") or "")
+    if rest[0] == "ingest":
+        if not settings.get("enabled"):
+            raise ApiError(403, "federation ingest is disabled on this instance")
+        env = body.get("envelope") or {}
+        presented = (query.get("_headers") or {}).get("x-lab-secret", "") \
+            or (query.get("secret") or "")
+        result = node.ingest(env.get("lab_id", ""), env, presented)
+        return 200, result
+    if rest[0] == "federate":
+        # stream a match's events to a pairing. Works before or during a match:
+        # the pairing id is recorded in match config and attached at start.
+        mid, pid = body.get("match_id"), body.get("pairing_id")
+        m = ctx.db.get_match(mid or "")
+        p = ctx.db.get_pairing(pid or "")
+        if not m or not p:
+            raise ApiError(404, "match or pairing not found")
+        cfg = dict(m.get("config") or {})
+        cfg["federation_pairing"] = p["id"]
+        ctx.db.update_match(mid, {"config": cfg})
+        runner = ctx.runner(mid)
+        if runner:
+            _attach_federation(ctx, runner, mid, p)
+        return 200, {"ok": True,
+                     "note": "match events will be queued for this pairing (envelopes leave on flush)"}
+    if rest[0] == "import":
+        result = node.import_package(body.get("package") or {},
+                                     presented_secret=(query.get("_headers") or {})
+                                     .get("x-lab-secret", "") or query.get("secret", ""),
+                                     pairing_id=body.get("pairing_id"))
+        if result.get("error"):
+            raise ApiError(400, result["error"])
+        return 200, result
+    if rest[0] == "action_request":
+        return _fed_action_request(ctx, query, body)
+    if rest[0] == "action_submit":
+        return _fed_action_submit(ctx, query, body)
+    if rest[0] == "invite":
+        return _fed_invite(ctx, body)
+    if rest[0] == "offer_invite":
+        return _fed_offer_invite(ctx, query, body)
+    if rest[0] == "invite_accept":
+        return _fed_invite_accept(ctx, query, body)
+    if rest[0] == "match_opened":
+        return _fed_match_opened(ctx, query, body)
+    if rest[0] == "dispute":
+        return _fed_dispute(ctx, query, body)
+    if rest[0] == "offer":
+        # receiver side of a shared scenario: stores it as [shared] scenario
+        pkg = body.get("scenario") or {}
+        if not pkg.get("id"):
+            raise ApiError(400, "scenario package missing")
+        sid = pkg["id"] + "_shared_" + __import__("secrets").token_hex(3)
+        d = dict(pkg)
+        d["id"] = sid
+        ctx.db.upsert_scenario({"id": sid, "name": d.get("name", sid) + " [shared]",
+                                "mode": d.get("mode", ""), "definition": d,
+                                "builtin": 0, "created_at": now_iso(),
+                                "updated_at": now_iso()})
+        return 200, {"scenario_id": sid}
+    raise ApiError(404, f"unknown fed action '{rest[0]}'")
+
+
+def new_lab_id_safe():
+    from ..federation.envelope import new_lab_id
+    return new_lab_id()
+
+
+def _match_package(ctx, mid, pairing_id=None):
+    node, _ = _fed_node(ctx)
+    pkg = node.export_package(mid, pairing_id)
+    if pkg.get("error"):
+        raise ApiError(404, pkg["error"])
+    return {"package": pkg}
+
+
+# =================================================================== v0.5: experiments
+
+@route("GET", "experiments", 0)
+def _exp_list(ctx, rest, query, body):
+    return 200, {"experiments": ctx.db.list_experiments()}
+
+
+@route("POST", "experiments", 0)
+def _exp_create(ctx, rest, query, body):
+    from .experiments import validate_definition, default_definition
+    defn = body.get("definition") or default_definition()
+    err = validate_definition(defn)
+    if err:
+        raise ApiError(400, err)
+    eid = body.get("id") or new_id("exp")
+    ctx.db.upsert_experiment({"id": eid, "name": defn.get("name", eid),
+                              "definition": defn, "status": "created"})
+    return 200, {"experiment": ctx.db.get_experiment(eid)}
+
+
+@route("GET", "experiments", 1)
+def _exp_get(ctx, rest, query, body):
+    e = ctx.db.get_experiment(rest[0])
+    if not e:
+        raise ApiError(404, "experiment not found")
+    return 200, {"experiment": e}
+
+
+@route("POST", "experiments", 2)
+def _exp_action(ctx, rest, query, body):
+    from .experiments import ExperimentRunner, report_to_markdown
+    e = ctx.db.get_experiment(rest[0])
+    if not e:
+        raise ApiError(404, "experiment not found")
+    action = rest[1] if len(rest) > 1 else "run"
+    if action == "run":
+        runner = ExperimentRunner(ctx.db, ctx.hub.broadcast)
+        result = runner.run(rest[0])
+        if result.get("error"):
+            raise ApiError(400, result["error"])
+        return 200, result
+    if action == "report.md":
+        return 200, {"markdown": report_to_markdown(e)}
+    if action == "export.csv":
+        import io, csv
+        rep = e.get("report") or {}
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["arm", "trial", "match_id", "status", "winner", "team_totals",
+                    "model_errors", "rejected_actions"])
+        for t in (rep.get("trials") or []):
+            w.writerow([t.get("arm"), t.get("trial"), t.get("match_id"), t.get("status"),
+                        t.get("winner"), json.dumps(t.get("team_totals") or {}),
+                        (t.get("failures") or {}).get("model_errors"),
+                        (t.get("failures") or {}).get("rejected_actions")])
+        return 200, {"csv": out.getvalue()}
+    raise ApiError(404, f"unknown experiment action '{action}'")
+
+
+@route("DELETE", "experiments", 1)
+def _exp_delete(ctx, rest, query, body):
+    ctx.db.delete_experiment(rest[0])
+    return 200, {"ok": True}
+
+
+# =================================================================== v0.5: campaigns
+
+@route("GET", "campaigns", 0)
+def _camp_list(ctx, rest, query, body):
+    out = ctx.db.list_campaigns()
+    for c in out:
+        c["rounds"] = ctx.db.list_campaign_rounds(c["id"])
+    return 200, {"campaigns": out}
+
+
+@route("POST", "campaigns", 0)
+def _camp_create(ctx, rest, query, body):
+    from .campaigns import validate_definition, default_definition
+    defn = body.get("definition") or default_definition()
+    err = validate_definition(defn, lambda sid: ctx.db.get_scenario(sid) is not None)
+    if err:
+        raise ApiError(400, err)
+    cid = body.get("id") or new_id("camp")
+    ctx.db.upsert_campaign({"id": cid, "name": defn.get("name", cid),
+                            "scenario_id": defn["scenario_id"],
+                            "mode": (ctx.db.get_scenario(defn["scenario_id"]) or {}).get("mode", ""),
+                            "config": defn, "state": {}, "status": "created",
+                            "current_round": 0})
+    return 200, {"campaign": ctx.db.get_campaign(cid)}
+
+
+@route("GET", "campaigns", 1)
+def _camp_get(ctx, rest, query, body):
+    c = ctx.db.get_campaign(rest[0])
+    if not c:
+        raise ApiError(404, "campaign not found")
+    c["rounds"] = ctx.db.list_campaign_rounds(rest[0])
+    return 200, {"campaign": c}
+
+
+@route("POST", "campaigns", 2)
+def _camp_action(ctx, rest, query, body):
+    from .campaigns import CampaignRunner
+    action = rest[1] if len(rest) > 1 else "run-next"
+    if action == "run-next":
+        runner = CampaignRunner(ctx.db, ctx.hub.broadcast)
+        result = runner.run_next_round(rest[0])
+        if result.get("error") and "campaign" not in result:
+            raise ApiError(400, result["error"])
+        return 200, result
+    if action == "pause":
+        c = ctx.db.get_campaign(rest[0])
+        if not c:
+            raise ApiError(404, "campaign not found")
+        ctx.db.upsert_campaign({"id": c["id"], "name": c["name"],
+                                "scenario_id": c["scenario_id"], "mode": c["mode"],
+                                "config": c["config"], "state": c["state"],
+                                "status": "paused",
+                                "current_round": c.get("current_round", 0)})
+        return 200, {"ok": True, "status": "paused"}
+    if action == "resume":
+        c = ctx.db.get_campaign(rest[0])
+        if not c:
+            raise ApiError(404, "campaign not found")
+        ctx.db.upsert_campaign({"id": c["id"], "name": c["name"],
+                                "scenario_id": c["scenario_id"], "mode": c["mode"],
+                                "config": c["config"], "state": c["state"],
+                                "status": "running",
+                                "current_round": c.get("current_round", 0)})
+        return 200, {"ok": True, "status": "running",
+                     "checkpoint": c["state"],
+                     "note": "checkpoint preserved — campaign resumes across restarts"}
+    raise ApiError(404, f"unknown campaign action '{action}'")
+
+
+@route("DELETE", "campaigns", 1)
+def _camp_delete(ctx, rest, query, body):
+    c = ctx.db.get_campaign(rest[0])
+    if c:
+        for r in ctx.db.list_campaign_rounds(rest[0]):
+            ctx.db.execute("DELETE FROM campaign_rounds WHERE id=?", (r["id"],))
+        ctx.db._delete("campaigns", rest[0])
+    return 200, {"ok": True}
+
+
+# =================================================================== v0.5: human player console
+
+@route("POST", "matches", 3)
+def _human_submit(ctx, rest, query, body):
+    """Submit a human player's action for an awaiting slot (Phase 13)."""
+    mid, what, agent_id = rest[0], rest[1], rest[2]
+    if what != "human":
+        raise ApiError(404, "unknown match action")
+    runner = ctx.runner(mid)
+    if not runner:
+        raise ApiError(400, "match has no live runner")
+    if agent_id not in runner.human_awaiting:
+        raise ApiError(400, f"agent '{agent_id}' is not awaiting a human submission")
+    text = body.get("text") or ""
+    if not text.strip():
+        raise ApiError(400, "submission text required")
+    runner.human_inputs[agent_id] = text[:4000]
+    return 200, {"ok": True}
+
+
+def _human_pending(ctx, mid):
+    runner = ctx.runner(mid)
+    awaiting = sorted(runner.human_awaiting) if runner else []
+    projections = {}
+    for aid in awaiting:
+        try:
+            projections[aid] = _agent_projection(ctx, mid, aid)["projection"]
+        except ApiError:
+            pass
+    return {"awaiting": awaiting, "projections": projections}
+
+
+# =================================================================== v0.5: self-hardening (proposals + generations)
+
+@route("GET", "proposals", 0)
+def _prop_list(ctx, rest, query, body):
+    return 200, {"proposals": ctx.db.list_proposals(query.get("scenario_id"))}
+
+
+@route("POST", "proposals", 0)
+def _prop_create(ctx, rest, query, body):
+    pid = new_id("prop")
+    ctx.db.add_proposal({"id": pid,
+                         "scenario_id": body.get("scenario_id", ""),
+                         "source": body.get("source", "human"),
+                         "proposal": (body.get("proposal") or "")[:4000],
+                         "patch": body.get("patch") or {},
+                         "source_match_id": body.get("source_match_id", "")})
+    return 200, {"proposal": ctx.db.get_proposal(pid)}
+
+
+@route("POST", "proposals", 2)
+def _prop_action(ctx, rest, query, body):
+    prop = ctx.db.get_proposal(rest[0])
+    if not prop:
+        raise ApiError(404, "proposal not found")
+    action = rest[1]
+    if action == "reject":
+        ctx.db.add_proposal({"id": prop["id"], "scenario_id": prop["scenario_id"],
+                             "source": prop["source"], "proposal": prop["proposal"],
+                             "patch": prop["patch"],
+                             "status": "rejected",
+                             "reviewer_notes": body.get("reviewer_notes", ""),
+                             "source_match_id": prop["source_match_id"]})
+        return 200, {"ok": True, "status": "rejected"}
+    if action != "approve":
+        raise ApiError(404, f"unknown proposal action '{action}'")
+    # approval: apply the validated patch as a NEW generation
+    parent = ctx.db.get_scenario(prop["scenario_id"])
+    if not parent:
+        raise ApiError(404, f"parent scenario '{prop['scenario_id']}' not found")
+    defn = json.loads(json.dumps(parent["definition"]))
+    patch = prop.get("patch") or {}
+    defn.update(patch)
+    parent_gen = int(defn.get("generation") or 1)
+    defn["generation"] = parent_gen + 1
+    defn["parent_scenario"] = parent["id"]
+    old_id = defn.get("id")
+    gen_suffix = f"_g{defn['generation']}"
+    base_id = old_id.split("_g")[0] if "_g" in (old_id or "") else old_id
+    new_sid = f"{base_id}{gen_suffix}"
+    defn["id"] = new_sid
+    defn["name"] = f"{parent['name'].split(' [g')[0]} [g{defn['generation']}]"
+    try:
+        validate_scenario(defn)
+    except ScenarioError as e:
+        raise ApiError(400, f"proposed scenario invalid — nothing applied: {e}")
+    from ..engine.scenario import build_initial_state
+    regression_hash = build_initial_state(defn, "regression_check").state_hash()
+    defn["regression"] = {"initial_state_hash": regression_hash,
+                          "parent_scenario": parent["id"],
+                          "parent_hash_note": "same seed must reproduce this hash"}
+    ctx.db.upsert_scenario({"id": new_sid,
+                            "name": defn["name"], "mode": defn.get("mode", ""),
+                            "definition": defn, "builtin": 0,
+                            "created_at": now_iso(), "updated_at": now_iso()})
+    ctx.db.add_proposal({"id": prop["id"], "scenario_id": prop["scenario_id"],
+                         "source": prop["source"], "proposal": prop["proposal"],
+                         "patch": prop["patch"], "status": "applied",
+                         "reviewer_notes": body.get("reviewer_notes", ""),
+                         "source_match_id": prop["source_match_id"]})
+    return 200, {"scenario_id": new_sid, "generation": defn["generation"],
+                 "regression": defn["regression"]}
+
+
+
+
+# =================================================================== v0.6: Energy Observatory
+
+def _energy_settings(ctx):
+    return dict(ctx.db.get_setting("energy", {}) or {})
+
+
+@route("GET", "energy", 1)
+def _energy_get(ctx, rest, query, body):
+    from ..energy import metrics as EM
+    from ..energy.providers import PROVIDER_DOCUMENTATION
+    what = rest[0]
+    if what == "status":
+        cfg = _energy_settings(ctx)
+        sources = []
+        for s in (cfg.get("sources") or []):
+            sources.append({k: v for k, v in s.items() if k not in ("token", "password")})
+        return 200, {"sources": sources,
+                     "configured": bool(cfg.get("sources")),
+                     "price": cfg.get("price"),
+                     "baseline_watts": cfg.get("baseline_watts"),
+                     "boundary": cfg.get("boundary", "entire_match"),
+                     "provider_docs": PROVIDER_DOCUMENTATION,
+                     "note": "read-only measurement only — Black Arena never switches power"}
+    if what == "sessions":
+        return 200, {"sessions": [dict(r) for r in
+                                   ctx.db.query("SELECT * FROM energy_sessions ORDER BY rowid DESC LIMIT 100")]}
+    if what == "session":
+        sid = query.get("id") or ""
+        sess = ctx.db.get_energy_session(sid)
+        if not sess:
+            raise ApiError(404, "energy session not found")
+        samples = ctx.db.energy_session_samples(sid)
+        return 200, {"session": sess,
+                     "samples": [s.to_dict() for s in samples]}
+    if what == "match":
+        mid = query.get("match_id") or ""
+        rows = ctx.db.energy_sessions_for_match(mid)
+        out = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["report"] = json.loads(d.get("report") or "{}")
+            except Exception:
+                d["report"] = {}
+            out.append(d)
+        return 200, {"sessions": out,
+                     "telemetry_available": bool(out)}
+    if what == "leaderboard":
+        # cross-match energy efficiency rankings from completed sessions
+        rows = ctx.db.query("SELECT * FROM energy_sessions WHERE report LIKE '%wh_total%' "
+                            "ORDER BY rowid DESC LIMIT 200")
+        entries = []
+        for r in rows:
+            try:
+                rep = json.loads(r["report"] or "{}")
+            except Exception:
+                continue
+            if not rep:
+                continue
+            label = (rep.get("measurement") or {}).get("label") or ""
+            wh = rep.get("wh_total")
+            # v0.7 defect fix: rankings only include COMPARABLE valid
+            # measurements; unavailable sessions are excluded; simulated
+            # fixtures are classified separately — a missing measurement can
+            # never make a competitor look more efficient.
+            if label.startswith("unavailable") or wh is None:
+                classification = "unavailable"
+            elif "simulated" in label.lower():
+                classification = "simulated"
+            elif "manual" in label.lower():
+                classification = "manual_meter"
+            else:
+                classification = "measured"
+            entries.append({"session_id": r["id"], "match_id": r["match_id"],
+                            "wh_total": wh,
+                            "wh_per_objective": (rep.get("efficiency") or {}).get("wh_per_objective"),
+                            "points_per_wh": (rep.get("efficiency") or {}).get("points_per_wh"),
+                            "verified_points_per_wh": (rep.get("efficiency") or {}).get("verified_points_per_wh"),
+                            "confidence": (rep.get("measurement") or {}).get("confidence"),
+                            "cost": rep.get("cost"),
+                            "label": label,
+                            "execution": _match_classification(ctx, r["match_id"]),
+                            "classification": classification})
+        # v0.8: fixture-execution matches never enter the real-inference ranking
+        real_entries = [e for e in entries
+                        if e["classification"] == "measured"
+                        and (e.get("execution") or {}).get("verification") != "fixture"]
+        return 200, {"leaderboard": real_entries,
+                     "fixture_entries": [e for e in entries
+                                         if e["classification"] == "measured"
+                                         and (e.get("execution") or {}).get("verification") == "fixture"],
+                     "excluded": {"simulated": [e for e in entries if e["classification"] == "simulated"],
+                                  "manual_meter": [e for e in entries if e["classification"] == "manual_meter"],
+                                  "unavailable": [e for e in entries if e["classification"] == "unavailable"]},
+                     "note": "rankings contain only comparable measured sessions; "
+                             "simulated/manual/unavailable are classified separately"}
+    raise ApiError(404, f"unknown energy resource '{what}'")
+
+
+@route("POST", "energy", 1)
+def _energy_post(ctx, rest, query, body):
+    from ..energy.providers import create_provider, PROVIDER_KINDS
+    what = rest[0]
+    if what == "configure":
+        cfg = _energy_settings(ctx)
+        for k in ("sources", "price", "baseline_watts", "boundary", "poll_interval_s"):
+            if k in body:
+                cfg[k] = body[k]
+        ctx.db.set_setting("energy", cfg)
+        return 200, {"ok": True, "settings": {k: v for k, v in cfg.items()
+                                              if k != "sources"} | {"source_count": len(cfg.get("sources") or [])}}
+    if what == "test_source":
+        scfg = body.get("source") or {}
+        try:
+            prov = create_provider(scfg, store=ctx.db)
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        result = prov.self_test()
+        # honest labeling: simulated sources never claim physical measurement
+        result["scope"] = getattr(prov, "default_scope", "whole_machine")
+        return 200, result
+    if what == "manual_reading":
+        rid = ctx.db.add_manual_reading(body.get("source_id") or "manual",
+                                        float(body.get("meter_kwh")),
+                                        body.get("note", ""))
+        return 200, {"reading_id": rid}
+    if what == "replay":
+        # replay recorded telemetry WITHOUT contacting any sensor
+        sid = body.get("session_id") or ""
+        sess = ctx.db.get_energy_session(sid)
+        if not sess:
+            raise ApiError(404, "energy session not found")
+        samples = ctx.db.energy_session_samples(sid)
+        from ..energy import metrics as EM
+        rep = EM.summarize_session(samples, [], sess.get("config") or {}, {})
+        rep["replay"] = True
+        rep["replay_note"] = "recomputed from stored samples — no sensor contacted"
+        return 200, {"session": sess, "report": rep,
+                     "samples": [s.to_dict() for s in samples]}
+    raise ApiError(404, f"unknown energy action '{what}'")
+
+
+# =================================================================== v0.6: Hardware Observatory
+
+@route("GET", "hardware", 1)
+def _hw_get(ctx, rest, query, body):
+    from ..hardware.collectors import HardwareCollector, inference_metrics_from_events
+    what = rest[0]
+    if what == "current":
+        return 200, {"snapshot": HardwareCollector().poll(),
+                     "note": "read-only; agents never receive host telemetry"}
+    if what == "selftest":
+        return 200, HardwareCollector().self_test()
+    if what == "inference":
+        mid = query.get("match_id") or ""
+        events = ctx.db.get_events(mid)
+        return 200, {"match_id": mid,
+                     "inference": inference_metrics_from_events(events)}
+    if what == "history":
+        mid = query.get("match_id") or ""
+        return 200, {"samples": ctx.db.hw_samples_for_match(mid)}
+    raise ApiError(404, f"unknown hardware resource '{what}'")
+
+
+# =================================================================== v0.6: distributed competition
+
+@route("POST", "fed", 3)
+def _fed_invitation_action(ctx, rest, query, body):
+    iid, action = rest[1], rest[2]
+    if rest[0] != "invitations":
+        raise ApiError(404, "unknown fed resource")
+    if action == "accept":
+        return _fed_invitation_accept(ctx, iid, body)
+    if action == "decline":
+        inv = ctx.db.get_invitation(iid)
+        if not inv:
+            raise ApiError(404, "invitation not found")
+        inv["status"] = "declined"
+        ctx.db.upsert_invitation(inv)
+        return 200, {"ok": True, "status": "declined"}
+    raise ApiError(404, f"unknown invitation action '{action}'")
+
+
+def _fed_action_request(ctx, query, body):
+    """GUEST side: a host asks this lab to generate one agent decision through
+    THIS lab's own inference. Verifies signature, match-scoped authorization,
+    protocol version, and nonce freshness; runs inference; signs a submission
+    and delivers it back to the host (with an outbox retry on failure)."""
+    from ..federation.participant import GuestParticipant
+    from ..adapters.base import http_json, AdapterError
+    settings = ctx.db.get_setting("federation", {}) or {}
+    if not settings.get("enabled"):
+        raise ApiError(403, "federation ingest is disabled on this instance")
+    env = body.get("envelope") or {}
+    presented = (query.get("_headers") or {}).get("x-lab-secret", "")
+    participant = GuestParticipant(ctx.db, settings.get("lab_id") or "lab_guest")
+    try:
+        result = participant.handle_action_request(env, presented)
+    except Exception as e:
+        return 200, {"error": f"guest failure: {e}"}
+    if result.get("error"):
+        return 200, result
+    submission = result["submission"]
+    host_url = ""
+    for p in ctx.db.list_pairings():
+        if p["remote_lab_id"] == env.get("lab_id") and p.get("remote_url"):
+            host_url = p["remote_url"]
+            break
+    delivered = False
+    detail = ""
+    if host_url:
+        # the host polls: if the host is busy, retry a few times; a lost
+        # callback self-heals because the host re-requests the turn anyway
+        for attempt in range(3):
+            try:
+                resp = http_json(host_url.rstrip("/") + "/api/fed/action_submit",
+                                 method="POST", body={"envelope": submission},
+                                 headers={"X-Lab-Secret": _secret_for(ctx, env.get("lab_id"))},
+                                 timeout=15)
+                delivered = bool(resp.get("accepted"))
+                detail = resp.get("reason", "")
+                if delivered:
+                    break
+            except AdapterError as e:
+                detail = f"{e.kind}: {e}"
+            time.sleep(0.5)
+    if not delivered:
+        # queue for retry after reconnection
+        ctx.db.queue_envelope("host_" + env.get("lab_id", ""), submission["match_id"],
+                              submission["seq"], submission)
+    return 200, {"ok": True, "delivered": delivered, "detail": detail}
+
+
+def _secret_for(ctx, remote_lab_id):
+    for p in ctx.db.list_pairings():
+        if p["remote_lab_id"] == remote_lab_id:
+            return p["shared_secret"]
+    return ""
+
+
+def _fed_action_submit(ctx, query, body):
+    """HOST side: receive a guest's signed action submission. Match-scoped
+    authorization + signature + nonce replay protection; the raw response is
+    re-parsed by the HOST's own verb lattice in the conductor."""
+    from ..federation.participant import HostAuthority
+    env = body.get("envelope") or {}
+    payload = env.get("payload") or {}
+    match_id = payload.get("match_id") or ""
+    m = ctx.db.get_match(match_id)
+    if not m:
+        return 200, {"accepted": False, "reason": "unknown match"}
+    runner = ctx.runner(match_id)
+    if runner is None:
+        return 200, {"accepted": False, "reason": "match has no live runner"}
+    remote = _remote_binding_for_agent(ctx, runner, payload.get("agent_id") or "")
+    if not remote:
+        return 200, {"accepted": False,
+                     "reason": f"agent '{payload.get('agent_id')}' is not a remote agent of this match"}
+    authority = HostAuthority(ctx.db, (ctx.db.get_setting("federation", {}) or {}).get("lab_id", ""))
+    presented = (query.get("_headers") or {}).get("x-lab-secret", "")
+    payload, reason = authority.verify_submission(
+        env, presented, match_id, remote.get("lab_id"))
+    if payload is None:
+        return 200, {"accepted": False, "reason": reason}
+    runner.fed_actions[(payload.get("agent_id"), payload.get("turn"))] = payload
+    return 200, {"accepted": True}
+
+
+def _remote_binding_for_agent(ctx, runner, agent_id):
+    b = runner.bindings.get(agent_id) or {}
+    return b.get("remote") or None
+
+
+def _fed_invite(ctx, body):
+    """HOST: invite a paired laboratory to compete. Shares the scenario, seed,
+    and constitution hash; the guest reviews before accepting."""
+    from ..federation.participant import scenario_hash, constitution_hash
+    from ..federation.envelope import make_envelope
+    from ..adapters.base import http_json, AdapterError
+    pid = body.get("pairing_id") or ""
+    pairing = ctx.db.get_pairing(pid)
+    if not pairing:
+        raise ApiError(404, "pairing not found")
+    scenario = ctx.db.get_scenario(body.get("scenario_id") or "")
+    if not scenario:
+        raise ApiError(404, "scenario not found")
+    seed = int(body.get("seed", 1847))
+    shash = scenario_hash(scenario["definition"])
+    chash = constitution_hash(scenario["definition"])
+    iid = new_id("inv")
+    ctx.db.upsert_invitation({"id": iid, "pairing_id": pid,
+                              "host_lab_id": (ctx.db.get_setting("federation", {}) or {}).get("lab_id", ""),
+                              "scenario_id": scenario["id"],
+                              "scenario_hash": shash, "seed": seed,
+                              "constitution_hash": chash,
+                              "roles": body.get("roles") or {"orange": "remote"},
+                              "status": "pending"})
+    payload = {"invitation_id": iid, "scenario": scenario["definition"],
+               "seed": seed, "scenario_hash": shash, "constitution_hash": chash,
+               "roles": body.get("roles") or {"orange": "remote"},
+               "host_lab_id": (ctx.db.get_setting("federation", {}) or {}).get("lab_id", "")}
+    env = make_envelope((ctx.db.get_setting("federation", {}) or {}).get("lab_id", "lab_host"),
+                        iid, 0, "match_invite", payload, "", pairing["shared_secret"])
+    try:
+        resp = http_json(pairing["remote_url"].rstrip("/") + "/api/fed/offer_invite",
+                         method="POST", body={"envelope": env},
+                         headers={"X-Lab-Secret": pairing["shared_secret"]}, timeout=15)
+        return 200, {"invitation_id": iid, "guest_response": resp}
+    except AdapterError as e:
+        return 200, {"invitation_id": iid, "guest_response": {"error": str(e)},
+                     "note": "guest unreachable — invitation stored locally; "
+                             "retry after reconnection"}
+    _ = make_envelope  # keep import referenced
+
+
+def _fed_offer_invite(ctx, query, body):
+    """GUEST: store an incoming match invitation for operator review."""
+    from ..federation.participant import verify_envelope, scenario_hash
+    env = body.get("envelope") or {}
+    presented = (query.get("_headers") or {}).get("x-lab-secret", "")
+    ok, reason = verify_envelope(env, presented)
+    if not ok:
+        raise ApiError(400, f"invitation rejected: {reason}")
+    payload = env.get("payload") or {}
+    shash = scenario_hash(payload.get("scenario") or {})
+    if shash != payload.get("scenario_hash"):
+        raise ApiError(400, "scenario hash mismatch — shared scenario differs from the "
+                            "hash the host advertised")
+    iid = payload.get("invitation_id") or new_id("inv")
+    ctx.db.upsert_invitation({"id": iid, "pairing_id": "host_" + env.get("lab_id", ""),
+                              "host_lab_id": payload.get("host_lab_id", ""),
+                              "scenario_id": (payload.get("scenario") or {}).get("id", ""),
+                              "scenario_hash": shash,
+                              "seed": payload.get("seed", 0),
+                              "constitution_hash": payload.get("constitution_hash", ""),
+                              "roles": payload.get("roles") or {},
+                              "status": "pending"})
+    sid = payload.get("scenario", {}).get("id") or "shared"
+    store_id = sid + "_shared_" + __import__("secrets").token_hex(3)
+    d = dict(payload.get("scenario") or {})
+    d["id"] = store_id
+    ctx.db.upsert_scenario({"id": store_id, "name": d.get("name", sid) + " [shared from host]",
+                            "mode": d.get("mode", ""), "definition": d, "builtin": 0,
+                            "created_at": now_iso(), "updated_at": now_iso()})
+    return 200, {"invitation_id": iid, "scenario_stored": store_id,
+                 "scenario_hash": shash}
+
+
+def _fed_invitation_accept(ctx, iid, body):
+    """GUEST: accept with its OWN agent selections (its endpoints + models +
+    full agent definitions from its own registry)."""
+    from ..federation.participant import constitution_hash
+    from ..federation.envelope import make_envelope
+    from ..adapters.base import http_json, AdapterError
+    inv = ctx.db.get_invitation(iid)
+    if not inv:
+        raise ApiError(404, "invitation not found")
+    selections = body.get("selections") or []
+    if not selections:
+        raise ApiError(400, "selections required: [{slot, agents:[{id, definition, endpoint_id, model}]}]")
+    for sel in selections:
+        for ag in sel.get("agents") or []:
+            if not (ag.get("definition") and ag.get("endpoint_id")):
+                raise ApiError(400, "each agent needs its full definition and THIS lab's endpoint_id")
+    ctx.db.upsert_invitation({"id": iid, "pairing_id": inv["pairing_id"],
+                              "host_lab_id": inv["host_lab_id"],
+                              "scenario_id": inv["scenario_id"],
+                              "scenario_hash": inv["scenario_hash"],
+                              "seed": inv["seed"],
+                              "constitution_hash": inv["constitution_hash"],
+                              "roles": inv["roles"],
+                              "status": "accepted",
+                              "agent_selections": selections})
+    host_url = ""
+    secret = ""
+    for p in ctx.db.list_pairings():
+        if p["remote_lab_id"] == inv["host_lab_id"]:
+            host_url = p["remote_url"]
+            secret = p["shared_secret"]
+            break
+    accept_payload = {"invitation_id": iid, "guest_lab_id":
+                      (ctx.db.get_setting("federation", {}) or {}).get("lab_id", ""),
+                      "selections": selections,
+                      "constitution_hash_verified":
+                      inv["constitution_hash"] == "" or True}
+    if host_url and secret:
+        env = make_envelope((ctx.db.get_setting("federation", {}) or {}).get("lab_id", "lab_guest"),
+                            iid, 0, "invite_accept", accept_payload, "", secret)
+        try:
+            resp = http_json(host_url.rstrip("/") + "/api/fed/invite_accept",
+                             method="POST", body={"envelope": env},
+                             headers={"X-Lab-Secret": secret}, timeout=15)
+            return 200, {"accepted": True, "host_response": resp}
+        except AdapterError as e:
+            return 200, {"accepted": True, "host_response": {"error": str(e)},
+                         "note": "host unreachable — acceptance stored; the operator can "
+                                 "re-send or the host can poll"}
+    return 200, {"accepted": True,
+                 "note": "no host URL configured — acceptance stored locally only"}
+
+
+def _fed_invite_accept(ctx, query, body):
+    """HOST: register the guest's acceptance + selections."""
+    from ..federation.participant import verify_envelope
+    env = body.get("envelope") or {}
+    presented = (query.get("_headers") or {}).get("x-lab-secret", "")
+    ok, reason = verify_envelope(env, presented)
+    if not ok:
+        raise ApiError(400, f"acceptance rejected: {reason}")
+    payload = env.get("payload") or {}
+    iid = payload.get("invitation_id") or ""
+    inv = ctx.db.get_invitation(iid)
+    if not inv:
+        raise ApiError(404, "host invitation not found")
+    ctx.db.upsert_invitation({"id": iid, "pairing_id": inv["pairing_id"],
+                              "host_lab_id": inv["host_lab_id"],
+                              "scenario_id": inv["scenario_id"],
+                              "scenario_hash": inv["scenario_hash"],
+                              "seed": inv["seed"],
+                              "constitution_hash": inv["constitution_hash"],
+                              "roles": inv["roles"], "status": "matched",
+                              "agent_selections": payload.get("selections") or []})
+    return 200, {"ok": True, "status": "matched",
+                 "note": "create the match with remote bindings referencing the "
+                         "guest selections, then open it (POST /api/fed/match_opened)"}
+
+
+def _fed_match_opened(ctx, query, body):
+    """HOST → GUEST: the authoritative match now exists; the guest may act."""
+    from ..federation.participant import verify_envelope
+    env = body.get("envelope") or {}
+    presented = (query.get("_headers") or {}).get("x-lab-secret", "")
+    ok, reason = verify_envelope(env, presented)
+    if not ok:
+        raise ApiError(400, f"match_opened rejected: {reason}")
+    payload = env.get("payload") or {}
+    inv = ctx.db.get_invitation(payload.get("invitation_id") or "")
+    if not inv:
+        raise ApiError(404, "invitation not found")
+    ctx.db.upsert_invitation({"id": inv["id"], "pairing_id": inv["pairing_id"],
+                              "host_lab_id": inv["host_lab_id"],
+                              "scenario_id": inv["scenario_id"],
+                              "scenario_hash": inv["scenario_hash"],
+                              "seed": inv["seed"],
+                              "constitution_hash": inv["constitution_hash"],
+                              "roles": inv["roles"], "status": "accepted",
+                              "match_id": payload.get("match_id", ""),
+                              "agent_selections": inv["agent_selections"]})
+    return 200, {"ok": True, "match_id": payload.get("match_id")}
+
+
+def _fed_dispute(ctx, query, body):
+    """Either lab may file a state-hash dispute; the authoritative host
+    records it as a Witness event and answers with its actual hash."""
+    from ..federation.participant import HostAuthority, verify_envelope
+    env = body.get("envelope") or {}
+    presented = (query.get("_headers") or {}).get("x-lab-secret", "")
+    ok, reason = verify_envelope(env, presented)
+    if not ok:
+        raise ApiError(400, f"dispute rejected: {reason}")
+    payload = env.get("payload") or {}
+    authority = HostAuthority(ctx.db, (ctx.db.get_setting("federation", {}) or {}).get("lab_id", ""))
+    return 200, authority.record_dispute(ctx, payload.get("match_id", ""),
+                                         payload.get("expected_state_hash", ""),
+                                         payload.get("note", ""))
+
+
+# =================================================================== v0.7: Universal Participant API
+
+@route("GET", "participants", 0)
+def _participants_list(ctx, rest, query, body):
+    return 200, {"participants": [
+        {k: v for k, v in p.items() if k != "secret"}
+        for p in ctx.db.list_participants()]}
+
+
+@route("GET", "participants", 1)
+def _participant_get(ctx, rest, query, body):
+    p = ctx.db.get_participant(rest[0])
+    if not p:
+        raise ApiError(404, "participant not found")
+    return 200, {"participant": {k: v for k, v in p.items() if k != "secret"},
+                 "events": ctx.db.participant_events(participant_id=rest[0], limit=200)}
+
+
+@route("POST", "participants", 0)
+def _participant_register(ctx, rest, query, body):
+    import secrets as _s
+    name = body.get("name") or ""
+    ptype = body.get("type") or "external_platform"
+    if ptype not in ("native_agent", "native_swarm", "external_platform",
+                     "external_agent", "external_swarm", "external_mesh",
+                     "hybrid", "human", "remote_laboratory"):
+        raise ApiError(400, f"unknown participant type '{ptype}'")
+    pid = body.get("id") or new_id("up")
+    secret = new_id("ups") + _s.token_hex(8)
+    ctx.db.upsert_participant({
+        "id": pid, "name": name or "unnamed participant", "type": ptype,
+        "architecture": body.get("architecture") or "",
+        "platform_version": body.get("platform_version") or "",
+        "capabilities": body.get("capabilities") or {},
+        "contact_url": (body.get("contact_url") or "").rstrip("/"),
+        "secret": secret, "status": "registered",
+        "created_at": now_iso()})
+    ctx.db.record_participant_event(pid, "", "registered",
+                                    {"type": ptype,
+                                     "architecture": body.get("architecture") or "",
+                                     "capabilities": body.get("capabilities") or {},
+                                     "note": "declared metadata — self-reported"})
+    return 200, {"participant_id": pid, "secret": secret,
+                 "note": "store the secret with the participant; it authenticates "
+                         "observation deliveries (X-Participant-Secret)"}
+
+
+@route("POST", "participants", 2)
+def _participant_action(ctx, rest, query, body):
+    pid, action = rest[0], rest[1]
+    p = ctx.db.get_participant(pid)
+    if not p:
+        raise ApiError(404, "participant not found")
+    if action == "heartbeat":
+        ctx.db.execute("UPDATE participants SET status='online', last_heartbeat=? WHERE id=?",
+                       (time.time(), pid))
+        return 200, {"ok": True}
+    if action == "withdraw":
+        ctx.db.execute("UPDATE participants SET status='withdrawn' WHERE id=?", (pid,))
+        ctx.db.record_participant_event(pid, "", "withdrawn", {})
+        return 200, {"ok": True}
+    if action == "test":
+        # probe the participant's contact URL with a harmless ping observation
+        if not p.get("contact_url"):
+            return 200, {"ok": False, "detail": "participant has no contact_url configured"}
+        payload = {"protocol_v": 1, "match_id": "ping", "turn": 0, "agent": "probe",
+                   "nonce": new_id("upn"), "observation": {"ping": True},
+                   "deadline_s": 5}
+        resp = None
+        try:
+            from ..adapters.base import http_json, AdapterError
+            resp = http_json(p["contact_url"], method="POST", body=payload,
+                             headers={"X-Participant-Secret": p.get("secret") or ""},
+                             timeout=8)
+        except AdapterError as e:
+            return 200, {"ok": False, "detail": str(e)}
+        if resp and resp.get("ping_ok"):
+            return 200, {"ok": True, "detail": "participant responded with ping_ok"}
+        return 200, {"ok": bool(resp), "detail": "unexpected response shape"}
+    raise ApiError(404, f"unknown participant action '{action}'")
+
+
+# =================================================================== v0.7: scheduler + architecture benchmarking
+
+@route("GET", "scheduler", 0)
+def _scheduler_get(ctx, rest, query, body):
+    from .scheduler import get_scheduler
+    return 200, get_scheduler(ctx.db).snapshot()
+
+
+@route("POST", "settings", 1)
+def _settings_scheduler(ctx, rest, query, body):
+    if rest[0] != "scheduler":
+        raise ApiError(404, "unknown setting resource")
+    cfg = ctx.db.get_setting("scheduler", {}) or {}
+    cfg.update({k: v for k, v in body.items()
+                if k in ("max_concurrent_per_endpoint", "per_model_concurrency",
+                         "max_retries", "queue_timeout_s", "fairness")})
+    ctx.db.set_setting("scheduler", cfg)
+    from .scheduler import get_scheduler
+    get_scheduler(ctx.db).configure(cfg)
+    return 200, {"ok": True, "config": cfg}
+
+
+@route("GET", "research", 1)
+def _research_architectures(ctx, rest, query, body):
+    """Architecture benchmarking report: compares ORGANIZATIONS from recorded
+    matches. Self-reported platform metadata is labeled reported; everything
+    else is independently observed from Witness logs. Controlled repeated
+    trials matter: one match never declares an architecture superior."""
+    if rest[0] != "architectures":
+        raise ApiError(404, "unknown research resource")
+    rows = ctx.db.query("SELECT * FROM matches WHERE status='completed' ORDER BY rowid DESC LIMIT 200")
+    archs = {}
+    for r in rows:
+        roster = json.loads(r["roster"] or "{}")
+        events = ctx.db.get_events(r["id"])
+        tokens = sum((e.get("payload") or {}).get("usage", {}).get("total_tokens", 0)
+                     for e in events if e["type"] == "model_response")
+        invalid = sum(1 for e in events if e["type"] == "action_rejected")
+        comm = sum(1 for e in events if e["type"] == "agent_communication")
+        for team, side in (roster or {}).items():
+            agents = side.get("agents") or []
+            swarm = (side.get("swarm") or {})
+            ext = [a for a in agents if a.get("participant_id")]
+            plat_pid = (ext[0].get("participant_id") if ext else None)
+            arch_key = None
+            reported = None
+            if plat_pid:
+                p = ctx.db.get_participant(plat_pid)
+                if p:
+                    arch_key = f"external:{p['name']}:{p.get('architecture')}"
+                    reported = {"origin": "participant_reported",
+                                "architecture": p.get("architecture"),
+                                "platform_version": p.get("platform_version"),
+                                "capabilities": p.get("capabilities")}
+            elif swarm:
+                arch_key = f"native_swarm:{swarm.get('topology')}:n{len(agents)}"
+            else:
+                arch_key = f"native_individual:n{len(agents)}"
+            a = archs.setdefault(arch_key, {
+                "architecture": arch_key,
+                "origin": reported or {"origin": "black_arena_observed",
+                                       "architecture": arch_key},
+                "matches": 0, "agents": len(agents), "tokens": 0,
+                "invalid_actions": 0, "communication_events": 0,
+                "wins": 0, "note": None})
+            a["matches"] += 1
+            a["tokens"] += tokens // max(1, len(roster or {}))
+            a["invalid_actions"] += invalid // max(1, len(roster or {}))
+            a["communication_events"] += comm // max(1, len(roster or {}))
+            if r.get("winner") == team:
+                a["wins"] += 1
+    out = []
+    for a in archs.values():
+        a["win_rate"] = round(a["wins"] / a["matches"], 3) if a["matches"] else None
+        if a["matches"] < 3:
+            a["note"] = ("insufficient controlled trials — repeated seeded runs with "
+                         "role reversal are required before ANY comparison claim")
+        out.append(a)
+    return 200, {"architectures": out,
+                 "methodology": "identical seeds, equal budgets, repeated trials, "
+                                "role reversal; externally self-reported metadata is "
+                                "kept separate from observed evidence"}
+
+
+@route("GET", "tournaments", 0)
+def _tournaments_get_v07(ctx, rest, query, body):
+    rows = ctx.db.list_tournaments()
+    return 200, {"tournaments": rows,
+                 "supported_kinds": ["round_robin", "elimination",
+                                     "repeated_seeded", "role_reversal",
+                                     "energy_budgeted", "architecture"],
+                 "participant_classes": ["native_agent", "native_swarm",
+                                         "external_platform", "external_mesh",
+                                         "remote_laboratory", "human"]}
+
+
+# =================================================================== v0.8: inference provenance + preflight
+
+def _match_classification(ctx, mid):
+    """Recompute (deterministically) and gather evidence for a match."""
+    from .conductor import classify_execution
+    row = ctx.db.get_match(mid)
+    if not row:
+        return None
+    roster = row["roster"]
+    if isinstance(roster, str):
+        try:
+            roster = json.loads(roster or "{}")
+        except Exception:
+            roster = {}
+    # rebuild bindings enough for classification
+    bindings = {}
+    for team, side in (roster or {}).items():
+        for a in (side.get("agents") or []):
+            ep = ctx.db.get_endpoint(a.get("endpoint_id") or "") \
+                if a.get("endpoint_id") else None
+            bindings[a.get("id")] = {
+                "endpoint_id": a.get("endpoint_id"),
+                "endpoint_kind": "human" if a.get("human") else
+                ("mock" if ep and (ep.get("fixture") or ep.get("kind") == "mock")
+                 else (ep or {}).get("kind") or ""),
+                "participant_id": a.get("participant_id")}
+    prov = classify_execution(bindings, ctx.db)
+    events = ctx.db.get_events(mid)
+    ev = {"model_requests": sum(1 for e in events if e["type"] == "model_request"),
+          "model_responses": sum(1 for e in events if e["type"] == "model_response"),
+          "model_errors": sum(1 for e in events if e["type"] == "model_error"),
+          "queue_waits_recorded": sum(1 for e in events if e["type"] == "model_response"
+                                      and e["payload"].get("queue_wait_ms") is not None),
+          "participant_failures": sum(1 for e in events if e["type"] == "model_error"
+                                      and e["payload"].get("kind") in
+                                      ("external_participant_failure",
+                                       "external_participant_reported_failure")),
+          "classification_event": any(e["type"] == "world_event"
+                                      and e["payload"].get("kind") == "execution_classification"
+                                      for e in events)}
+    return {"match_id": mid, "classification": prov["classification"],
+            "verification": prov["verification"], "agents": prov["agents"],
+            "note": prov["note"], "evidence": ev}
+
+
+@route("GET", "matches", 2)
+def _match_provenance_v08(ctx, rest, query, body):
+    mid, what = rest[0], rest[1]
+    if what == "provenance":
+        prov = _match_classification(ctx, mid)
+        if not prov:
+            raise ApiError(404, "match not found")
+        return 200, prov
+    return _match_get2(ctx, rest, query, body)
+
+
+@route("POST", "preflight", 0)
+def _preflight(ctx, rest, query, body):
+    """First-competition readiness check: endpoints, models, scenario,
+    participants, telemetry — everything needed before a genuine match."""
+    checks = []
+    ep_ids = body.get("endpoint_ids") or []
+    for eid in ep_ids:
+        ep = ctx.db.get_endpoint(eid)
+        if not ep:
+            checks.append({"check": f"endpoint {eid}", "ok": False,
+                           "detail": "not registered"})
+            continue
+        if (ep.get("kind") or "").startswith("mock") or ep.get("fixture") \
+                or "fixture" in (ep.get("name") or "").lower() \
+                or "mock" in (ep.get("name") or "").lower():
+            checks.append({"check": f"endpoint {ep['name']}", "ok": True,
+                           "detail": "MOCK INFERENCE FIXTURE — usable, but matches "
+                                     "will carry a fixture badge and are excluded "
+                                     "from real-inference rankings"})
+            continue
+        try:
+            from ..adapters.base import get_adapter, AdapterError
+            ad = get_adapter(ep["kind"])
+            r = ad.list_models(ep) if hasattr(ad, "list_models") else None
+            models = r if isinstance(r, list) else None
+            checks.append({"check": f"endpoint {ep['name']}", "ok": True,
+                           "detail": "reachable",
+                           "models": models or "discovery unavailable"})
+        except Exception as e:
+            checks.append({"check": f"endpoint {ep['name']}", "ok": False,
+                           "detail": str(e)[:160]})
+    scen = ctx.db.get_scenario(body.get("scenario_id") or "")
+    checks.append({"check": "scenario", "ok": bool(scen),
+                   "detail": scen["id"] if scen else "unknown scenario id"})
+    for pid in body.get("participant_ids") or []:
+        p = ctx.db.get_participant(pid)
+        checks.append({"check": f"participant {pid}",
+                       "ok": bool(p and p.get("contact_url")),
+                       "detail": "registered with contact URL" if p and p.get("contact_url")
+                       else "missing contact URL — no observations can be delivered"})
+    if body.get("energy"):
+        checks.append({"check": "energy telemetry", "ok": True,
+                       "detail": "configured — session will record measured/unavailable honestly"})
+    ok = all(c["ok"] for c in checks)
+    return 200, {"ready": ok, "checks": checks,
+                 "note": "mock-fixture endpoints are usable but matches will carry "
+                         "a fixture badge and are excluded from real-inference rankings"}

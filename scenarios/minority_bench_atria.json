@@ -1,0 +1,141 @@
+{
+  "id": "minority_bench_atria",
+  "name": "Minority Bench Atria",
+  "mode": "minority_bench",
+  "seed": 4410,
+  "max_turns": 24,
+  "description": "Bench calls name two locations; the MINORITY group at settle scores (ties score nobody).",
+  "teams": {
+    "purple": {
+      "name": "Purple"
+    },
+    "orange": {
+      "name": "Orange"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "hall",
+        "name": "Hall",
+        "connections": [
+          "east_wing",
+          "west_wing"
+        ]
+      },
+      {
+        "id": "east_wing",
+        "name": "East Wing",
+        "connections": [
+          "hall"
+        ]
+      },
+      {
+        "id": "west_wing",
+        "name": "West Wing",
+        "connections": [
+          "hall"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "bench_prize",
+        "kind": "intelligence",
+        "label": "Bench prize",
+        "owner_team": "purple",
+        "location": "hall",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 20,
+        "content": "PRIZE: the minority bench remembers.",
+        "holder": "loc:hall"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "m_p1",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "M_P1",
+      "start_location": "hall",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    },
+    {
+      "id": "m_o1",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "M_O1",
+      "start_location": "hall",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_m",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "bench_prize",
+      "points": 18
+    }
+  ],
+  "rules": {
+    "event_schedule": [
+      {
+        "turn": 8,
+        "kind": "bench_settle",
+        "data": {
+          "locations": [
+            "east_wing",
+            "west_wing"
+          ]
+        }
+      },
+      {
+        "turn": 16,
+        "kind": "bench_settle",
+        "data": {
+          "locations": [
+            "east_wing",
+            "west_wing"
+          ]
+        }
+      }
+    ]
+  },
+  "constitution": {}
+}

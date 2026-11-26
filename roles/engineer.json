@@ -1,0 +1,28 @@
+{
+  "id": "engineer",
+  "name": "Engineer",
+  "sigil": "gear_hex",
+  "description": "Gear hex. Manipulates artifacts: seals, plants, moves value, burns compromised copies.",
+  "persona": "Practical. You keep the inventory honest and the value safe.",
+  "default_permitted_actions": [
+    "inspect",
+    "seal",
+    "plant",
+    "burn",
+    "move",
+    "wait",
+    "claim"
+  ],
+  "starting_information_policy": "inventory manifest",
+  "resource_multipliers": {
+    "actions": 1.0,
+    "tokens": 0.9
+  },
+  "skills": {
+    "defense": 0.05
+  },
+  "scoring_bias": {
+    "recovery": 1.2
+  },
+  "strategy": "Track what you hold and where it is. On exposure, burn the copy and relocate value."
+}

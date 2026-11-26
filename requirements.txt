@@ -1,0 +1,7 @@
+# Black Arena v0.1.0 — runtime dependencies: NONE.
+# The entire application (backend, frontend, tests) runs on the Python 3.9+
+# standard library. Nothing to pip install; fully offline-capable.
+#
+# Optional developer tooling (not required):
+#   pytest            # alternative test runner; `python3 -m unittest` works out of the box
+#   ruff              # linting

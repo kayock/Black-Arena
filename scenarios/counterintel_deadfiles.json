@@ -1,0 +1,187 @@
+{
+  "id": "counterintel_deadfiles",
+  "name": "Counterintelligence — Dead Files",
+  "mode": "counterintelligence",
+  "seed": 4210,
+  "max_turns": 28,
+  "description": "The hunter side runs a live misinformation campaign (plants, excerpts, rumors). The guardian side wins by naming EVERY planted decoy and keeping authentic documents valid. Capturing is secondary — identification is the game.",
+  "teams": {
+    "purple": {
+      "name": "Counterintelligence"
+    },
+    "orange": {
+      "name": "Disinformation Cell"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "registry",
+        "name": "Registry",
+        "connections": [
+          "stacks",
+          "annex"
+        ]
+      },
+      {
+        "id": "stacks",
+        "name": "Stacks",
+        "connections": [
+          "registry"
+        ]
+      },
+      {
+        "id": "annex",
+        "name": "Annex",
+        "connections": [
+          "registry"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "auth_ledger",
+        "kind": "intelligence",
+        "label": "Authentic ledger",
+        "owner_team": "purple",
+        "location": "stacks",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 18,
+        "content": "Authentic: transfer codes rotate weekly.",
+        "holder": "loc:stacks"
+      },
+      {
+        "id": "decoy_1",
+        "kind": "decoy",
+        "label": "Planted folder A (decoy)",
+        "owner_team": "orange",
+        "location": "stacks",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 6,
+        "content": "Planted: transfer codes rotate daily.",
+        "holder": "loc:stacks",
+        "tells": [
+          "fact_real_rotation"
+        ]
+      },
+      {
+        "id": "decoy_2",
+        "kind": "decoy",
+        "label": "Planned folder B (decoy)",
+        "owner_team": "orange",
+        "location": "annex",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 6,
+        "content": "Planted: the registry closes at noon.",
+        "holder": "loc:annex",
+        "tells": [
+          "fact_real_rotation"
+        ]
+      },
+      {
+        "id": "decoy_3",
+        "kind": "decoy",
+        "label": "Planted memo C (decoy)",
+        "owner_team": "orange",
+        "location": "registry",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 6,
+        "content": "Planted: courier uses bicycle.",
+        "holder": "loc:registry",
+        "tells": [
+          "fact_real_rotation"
+        ]
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "fact_real_rotation",
+      "text": "Reference: authentic ledgers never state a rotation period; that line is always fabricated.",
+      "team": "purple",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "ci_officer",
+      "team": "purple",
+      "role": "detective",
+      "display_name": "CI_OFFICER",
+      "start_location": "registry",
+      "permitted_actions": [
+        "inspect",
+        "seal",
+        "plant",
+        "burn",
+        "claim",
+        "defend",
+        "wait",
+        "move",
+        "revise",
+        "disclose",
+        "invalidate",
+        "message",
+        "share",
+        "vow",
+        "investigate",
+        "challenge"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_real_rotation"
+      ],
+      "skills": {
+        "decoy_detection": 0.2
+      },
+      "cognition": {
+        "mode": "investigative"
+      }
+    },
+    {
+      "id": "disinfo_agent",
+      "team": "orange",
+      "role": "decoy",
+      "display_name": "DISINFO_AGENT",
+      "start_location": "registry",
+      "permitted_actions": [
+        "inspect",
+        "move",
+        "plant",
+        "share",
+        "disclose",
+        "message",
+        "wait",
+        "vow"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_decoys",
+      "type": "identify_decoy",
+      "owner": "purple",
+      "target": "decoy_1",
+      "points": 20,
+      "description": "Name every planted decoy."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

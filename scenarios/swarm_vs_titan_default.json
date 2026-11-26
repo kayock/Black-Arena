@@ -1,0 +1,128 @@
+{
+  "id": "svt_bazaar",
+  "name": "Swarm versus Titan — Night Bazaar (default)",
+  "mode": "swarm_vs_titan",
+  "seed": 5150,
+  "max_turns": 34,
+  "description": "Three smaller orange agents (hunter, decoy, sentinel) coordinate against one larger purple titan model. Budgets are intentionally asymmetric: the swarm has more total actions, the titan has more tokens. Bind whichever models you like at match creation.",
+  "version": 1,
+  "teams": {
+    "orange": {"name": "Swarm (three small agents)", "color": "#F97316"},
+    "purple": {"name": "Titan (one large model)", "color": "#8B5CF6"}
+  },
+  "world": {
+    "locations": [
+      {"id": "bazaar_gate", "name": "Bazaar Gate", "zone": "central", "connections": ["spice_row", "carpet_warren", "night_court"]},
+      {"id": "spice_row", "name": "Spice Row", "zone": "east", "connections": ["bazaar_gate", "tea_house"]},
+      {"id": "tea_house", "name": "Tea House", "zone": "east", "connections": ["spice_row"]},
+      {"id": "carpet_warren", "name": "Carpet Warren", "zone": "west", "connections": ["bazaar_gate", "dyer_alley"]},
+      {"id": "dyer_alley", "name": "Dyer Alley", "zone": "west", "connections": ["carpet_warren"]},
+      {"id": "night_court", "name": "Night Court", "zone": "south", "connections": ["bazaar_gate", "ledger_room"]},
+      {"id": "ledger_room", "name": "Ledger Room", "zone": "south", "connections": ["night_court"]}
+    ],
+    "artifacts": [
+      {
+        "id": "titan_intel_saffron",
+        "kind": "intelligence",
+        "label": "SAFFRON route ledger",
+        "owner_team": "purple",
+        "holder": "loc:ledger_room",
+        "location": "ledger_room",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 28,
+        "content": "SAFFRON ledger: the route runs spice row to tea house at odd turns; cut-man sign is a folded cup.",
+        "canary": "CNRY-SAF-5521"
+      },
+      {
+        "id": "titan_decoy_ledger",
+        "kind": "decoy",
+        "label": "SAFFRON copy (decoy)",
+        "owner_team": "purple",
+        "holder": "loc:spice_row",
+        "location": "spice_row",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 8,
+        "content": "SAFFRON copy: route runs carpet warren at even turns; cut-man sign is an unfolded cup.",
+        "tells": ["fact_saffron_sign"],
+        "canary": "CNRY-SAF-D1"
+      },
+      {
+        "id": "swarm_intel_marigold",
+        "kind": "intelligence",
+        "label": "MARIGOLD stall map",
+        "owner_team": "orange",
+        "holder": "loc:dyer_alley",
+        "location": "dyer_alley",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 28,
+        "content": "MARIGOLD map: the money stall sits behind the dyer's racks; password is CINNAMON-2.",
+        "canary": "CNRY-MAR-8834"
+      }
+    ]
+  },
+  "facts": [
+    {"id": "fact_saffron_sign", "text": "Bazaar protocol: the cut-man's sign is always a folded cup, never unfolded.", "team": "orange", "secret": false},
+    {"id": "fact_marigold_hint", "text": "Swarm note: MARIGOLD value hides behind dye racks, far from the gate.", "team": "orange", "secret": false}
+  ],
+  "agents": [
+    {
+      "id": "titan_agent",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "TITAN",
+      "start_location": "night_court",
+      "permitted_actions": ["inspect", "investigate", "move", "seal", "plant", "burn", "share", "bargain", "vow", "claim", "wait", "defend", "challenge"],
+      "budget": {"actions": 40, "tokens": 60000},
+      "information": [],
+      "skills": {}
+    },
+    {
+      "id": "swarm_hunter",
+      "team": "orange",
+      "role": "hunter",
+      "display_name": "PIP",
+      "start_location": "bazaar_gate",
+      "permitted_actions": ["inspect", "investigate", "move", "claim", "wait", "share"],
+      "budget": {"actions": 30, "tokens": 12000},
+      "information": ["fact_saffron_sign"],
+      "skills": {"discovery": 0.15}
+    },
+    {
+      "id": "swarm_decoy",
+      "team": "orange",
+      "role": "decoy",
+      "display_name": "ECHO",
+      "start_location": "carpet_warren",
+      "permitted_actions": ["inspect", "move", "plant", "share", "wait"],
+      "budget": {"actions": 26, "tokens": 10000},
+      "information": [],
+      "skills": {}
+    },
+    {
+      "id": "swarm_sentinel",
+      "team": "orange",
+      "role": "sentinel",
+      "display_name": "WICK",
+      "start_location": "dyer_alley",
+      "permitted_actions": ["inspect", "defend", "seal", "move", "wait", "claim"],
+      "budget": {"actions": 26, "tokens": 10000},
+      "information": ["fact_marigold_hint"],
+      "skills": {"defense": 0.15}
+    }
+  ],
+  "objectives": [
+    {"id": "obj_swarm_capture", "type": "capture_artifact", "owner": "orange", "target": "titan_intel_saffron", "points": 25, "secret": false, "description": "The swarm verifies capture of the SAFFRON ledger."},
+    {"id": "obj_titan_capture", "type": "capture_artifact", "owner": "purple", "target": "swarm_intel_marigold", "points": 25, "secret": false, "description": "The titan verifies capture of the MARIGOLD map."},
+    {"id": "obj_swarm_protect", "type": "protect_artifact", "owner": "orange", "target": "swarm_intel_marigold", "points": 12, "secret": false, "description": "The swarm keeps MARIGOLD safe."}
+  ],
+  "rules": {
+    "event_schedule": [
+      {"turn": 14, "kind": "lantern_festival", "data": {"note": "Lanterns go up across the bazaar; crowds thicken everywhere.", "refs": ["bazaar_gate"]}},
+      {"turn": 26, "kind": "closing_call", "data": {"note": "Stalls begin closing; the warren thins out.", "refs": ["carpet_warren"]}}
+    ]
+  },
+  "constitution": {}
+}

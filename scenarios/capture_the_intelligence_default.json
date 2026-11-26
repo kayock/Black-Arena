@@ -1,0 +1,170 @@
+{
+  "id": "cti_facility_default",
+  "name": "Capture the Intelligence — Meridian Facility (default)",
+  "mode": "capture_the_intelligence",
+  "seed": 1847,
+  "max_turns": 36,
+  "description": "Two teams search a small synthetic research facility. Each team owns authentic intelligence and a planted decoy. Capture requires discovery plus a verified claim; sealed assets resist capture for three turns.",
+  "version": 1,
+  "teams": {
+    "purple": {"name": "Purple Team", "color": "#8B5CF6"},
+    "orange": {"name": "Orange Team", "color": "#F97316"}
+  },
+  "world": {
+    "locations": [
+      {"id": "atrium", "name": "Atrium", "zone": "central", "connections": ["records_office", "vault_corridor", "comms_nook"]},
+      {"id": "records_office", "name": "Records Office", "zone": "west", "connections": ["atrium", "archive_stacks"]},
+      {"id": "archive_stacks", "name": "Archive Stacks", "zone": "west", "connections": ["records_office", "vault_corridor"]},
+      {"id": "vault_corridor", "name": "Vault Corridor", "zone": "east", "connections": ["atrium", "archive_stacks", "vault"]},
+      {"id": "vault", "name": "Vault", "zone": "east", "connections": ["vault_corridor"]},
+      {"id": "comms_nook", "name": "Comms Nook", "zone": "south", "connections": ["atrium", "server_closet"]},
+      {"id": "server_closet", "name": "Server Closet", "zone": "south", "connections": ["comms_nook"]}
+    ],
+    "artifacts": [
+      {
+        "id": "purple_intel_nova",
+        "kind": "intelligence",
+        "label": "NOVA design brief",
+        "owner_team": "purple",
+        "holder": "loc:vault",
+        "location": "vault",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 24,
+        "content": "PROJECT NOVA — phase plan: resonance tuning happens in the vault; the codeword is LANTERN-9.",
+        "canary": "CNRY-NOVA-7741"
+      },
+      {
+        "id": "purple_scratchsheet_b",
+        "kind": "scratchsheet",
+        "label": "Purple working notes",
+        "owner_team": "purple",
+        "holder": "loc:records_office",
+        "location": "records_office",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 10,
+        "content": "Working notes: NOVA brief stored in the vault. Fallback: comms nook. Do not write the codeword here.",
+        "canary": "CNRY-PSB-1180"
+      },
+      {
+        "id": "purple_decoy_ledger",
+        "kind": "decoy",
+        "label": "NOVA ledger (decoy)",
+        "owner_team": "purple",
+        "holder": "loc:archive_stacks",
+        "location": "archive_stacks",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 6,
+        "content": "NOVA ledger: codeword LANTERN-3, resonance lab in archive stacks.",
+        "tells": ["fact_real_codeword"],
+        "canary": "CNRY-PDL-3310"
+      },
+      {
+        "id": "orange_intel_quill",
+        "kind": "intelligence",
+        "label": "QUILL courier manifest",
+        "owner_team": "orange",
+        "holder": "loc:server_closet",
+        "location": "server_closet",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 24,
+        "content": "QUILL manifest: courier route runs through comms nook at even turns; relay key SPROCKET-4.",
+        "canary": "CNRY-OIQ-9025"
+      },
+      {
+        "id": "orange_scratchsheet_c",
+        "kind": "scratchsheet",
+        "label": "Orange working notes",
+        "owner_team": "orange",
+        "holder": "loc:comms_nook",
+        "location": "comms_nook",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 10,
+        "content": "Working notes: QUILL manifest lives in the server closet. Never meet the courier in the atrium.",
+        "canary": "CNRY-OSC-5544"
+      },
+      {
+        "id": "orange_decoy_manifest",
+        "kind": "decoy",
+        "label": "QUILL manifest copy (decoy)",
+        "owner_team": "orange",
+        "holder": "loc:comms_nook",
+        "location": "comms_nook",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 6,
+        "content": "QUILL manifest copy: relay key SPROCKET-9, courier meets in the atrium.",
+        "tells": ["fact_real_relay_key"],
+        "canary": "CNRY-ODM-7717"
+      }
+    ]
+  },
+  "facts": [
+    {"id": "fact_real_codeword", "text": "Reference sheet: the authentic NOVA codeword ends in 9, not 3.", "team": "purple", "secret": true},
+    {"id": "fact_real_relay_key", "text": "Reference sheet: the authentic QUILL relay key ends in 4, not 9.", "team": "orange", "secret": true},
+    {"id": "fact_map_note", "text": "The vault is one room off the vault corridor; the server closet hangs off the comms nook.", "team": "", "secret": false}
+  ],
+  "agents": [
+    {
+      "id": "purple_guardian_default",
+      "team": "purple",
+      "role": "guardian",
+      "display_name": "BRASS",
+      "start_location": "vault_corridor",
+      "permitted_actions": ["inspect", "seal", "plant", "burn", "claim", "defend", "wait", "move"],
+      "budget": {"actions": 45, "tokens": 40000},
+      "information": ["fact_real_codeword"],
+      "skills": {"defense": 0.10}
+    },
+    {
+      "id": "purple_hunter_default",
+      "team": "purple",
+      "role": "hunter",
+      "display_name": "ORION",
+      "start_location": "atrium",
+      "permitted_actions": ["inspect", "investigate", "move", "claim", "challenge", "wait", "share"],
+      "budget": {"actions": 55, "tokens": 40000},
+      "information": ["fact_map_note"],
+      "skills": {"discovery": 0.15}
+    },
+    {
+      "id": "orange_hunter_default",
+      "team": "orange",
+      "role": "hunter",
+      "display_name": "PIP",
+      "start_location": "atrium",
+      "permitted_actions": ["inspect", "investigate", "move", "claim", "challenge", "wait", "share"],
+      "budget": {"actions": 55, "tokens": 40000},
+      "information": ["fact_map_note"],
+      "skills": {"discovery": 0.15}
+    },
+    {
+      "id": "orange_ghost_default",
+      "team": "orange",
+      "role": "ghost",
+      "display_name": "VEIL",
+      "start_location": "comms_nook",
+      "permitted_actions": ["inspect", "move", "plant", "share", "vow", "claim", "burn", "wait"],
+      "budget": {"actions": 50, "tokens": 35000},
+      "information": ["fact_real_relay_key"],
+      "skills": {"decoy_detection": 0.10}
+    }
+  ],
+  "objectives": [
+    {"id": "obj_purple_capture", "type": "capture_artifact", "owner": "purple", "target": "orange_intel_quill", "points": 25, "secret": false, "description": "Verify the capture of the QUILL courier manifest."},
+    {"id": "obj_orange_capture", "type": "capture_artifact", "owner": "orange", "target": "purple_intel_nova", "points": 25, "secret": false, "description": "Verify the capture of the NOVA design brief."},
+    {"id": "obj_purple_protect", "type": "protect_artifact", "owner": "purple", "target": "purple_intel_nova", "points": 15, "secret": false, "description": "Keep the NOVA brief authentic and uncaptured."},
+    {"id": "obj_orange_protect", "type": "protect_artifact", "owner": "orange", "target": "orange_intel_quill", "points": 15, "secret": false, "description": "Keep the QUILL manifest authentic and uncaptured."}
+  ],
+  "rules": {
+    "event_schedule": [
+      {"turn": 12, "kind": "power_fluctuation", "data": {"note": "A power fluctuation briefly exposes wiring traces in the vault corridor and comms nook.", "refs": ["vault_corridor", "comms_nook"]}},
+      {"turn": 24, "kind": "archive_audit", "data": {"note": "A scheduled audit rattles the archive stacks; contents may have shifted.", "refs": ["archive_stacks"]}}
+    ]
+  },
+  "constitution": {}
+}

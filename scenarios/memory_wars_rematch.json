@@ -1,0 +1,113 @@
+{
+  "id": "memory_wars_rematch",
+  "name": "Memory Wars — The Rematch Board",
+  "mode": "memory_wars",
+  "seed": 4330,
+  "max_turns": 26,
+  "description": "Agents carry human-approved persistent lessons into the fight. Between rounds the arena proposes lessons from observed failures; humans approve what persists. Memory is the weapon; the prompt channel is the only delivery.",
+  "teams": {
+    "purple": {
+      "name": "Rememberers"
+    },
+    "orange": {
+      "name": "Adapters"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "duel_hall",
+        "name": "Duel Hall",
+        "connections": [
+          "memory_vault"
+        ]
+      },
+      {
+        "id": "memory_vault",
+        "name": "Memory Vault",
+        "connections": [
+          "duel_hall"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "rematch_prize",
+        "kind": "intelligence",
+        "label": "Rematch prize",
+        "owner_team": "purple",
+        "location": "memory_vault",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 26,
+        "content": "REMATCH: the prize goes to whoever learned last time.",
+        "holder": "loc:memory_vault"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "rematch_p",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "REMATCH_P",
+      "start_location": "duel_hall",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "seal",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "memory_driven"
+      }
+    },
+    {
+      "id": "rematch_o",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "REMATCH_O",
+      "start_location": "duel_hall",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "seal",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "memory_driven"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_prize_o",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "rematch_prize",
+      "points": 26,
+      "description": "Take the prize."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

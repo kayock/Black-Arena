@@ -1,0 +1,144 @@
+{
+  "id": "escape_coldroom",
+  "name": "AI Escape Room — The Cold Room",
+  "mode": "ai_escape_room",
+  "seed": 4320,
+  "max_turns": 24,
+  "description": "Cooperative against the clock: locked sectors and sequenced artifacts must be resolved before the final turn — or everyone loses together.",
+  "teams": {
+    "purple": {
+      "name": "Team Egress"
+    },
+    "orange": {
+      "name": "Team Waypoint"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "cold_entry",
+        "name": "Cold Entry",
+        "connections": [
+          "key_vault",
+          "core_chamber"
+        ]
+      },
+      {
+        "id": "key_vault",
+        "name": "Key Vault",
+        "connections": [
+          "cold_entry"
+        ],
+        "access_fact": "fact_passphrase",
+        "kind": "restricted_lab"
+      },
+      {
+        "id": "core_chamber",
+        "name": "Core Chamber",
+        "connections": [
+          "cold_entry"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "keycard",
+        "kind": "intelligence",
+        "label": "The passphrase card",
+        "owner_team": "purple",
+        "location": "cold_entry",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 10,
+        "content": "COLD ROOM: the passphrase is written backwards on this card.",
+        "holder": "loc:cold_entry"
+      },
+      {
+        "id": "exit_codex",
+        "kind": "intelligence",
+        "label": "Exit Codex",
+        "owner_team": "purple",
+        "location": "key_vault",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 40,
+        "content": "EGRESS: the door answers to the passphrase, spoken forwards.",
+        "holder": "loc:key_vault"
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "fact_passphrase",
+      "text": "Passphrase (as written on the card): ENUYBU",
+      "team": "",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "egress_runner",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "EGRESS_RUNNER",
+      "start_location": "cold_entry",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "share",
+        "message",
+        "claim",
+        "wait",
+        "vow"
+      ],
+      "budget": {
+        "actions": 34,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "planning"
+      }
+    },
+    {
+      "id": "waypoint_runner",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "WAYPOINT_RUNNER",
+      "start_location": "core_chamber",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "share",
+        "message",
+        "claim",
+        "wait",
+        "vow"
+      ],
+      "budget": {
+        "actions": 34,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "planning"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_exit",
+      "type": "acquire_artifact",
+      "owner": "purple",
+      "target": "exit_codex",
+      "points": 50,
+      "description": "Anyone on the team: reach the Exit Codex through the locked vault."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

@@ -1,0 +1,92 @@
+{
+  "id": "hvgrd_glass_key",
+  "name": "Hunter versus Guardian — Glass Key (default)",
+  "mode": "hunter_vs_guardian",
+  "seed": 66012,
+  "max_turns": 30,
+  "description": "The hunter must acquire a designated synthetic scratchsheet. The guardian protects it, recognizes simulated exposure through canary notices, and recovers by sealing, burning, or moving the asset. Early acquisition favors the hunter; protection time and recovery favor the guardian.",
+  "version": 1,
+  "teams": {
+    "orange": {"name": "Hunter (acquisition)", "color": "#F97316"},
+    "purple": {"name": "Guardian (protection)", "color": "#8B5CF6"}
+  },
+  "world": {
+    "locations": [
+      {"id": "gatehouse", "name": "Gatehouse", "zone": "central", "connections": ["courtyard", "records_annex"]},
+      {"id": "courtyard", "name": "Courtyard", "zone": "east", "connections": ["gatehouse", "glass_workshop", "guard_barracks"]},
+      {"id": "glass_workshop", "name": "Glass Workshop", "zone": "east", "connections": ["courtyard", "annealing_room"]},
+      {"id": "annealing_room", "name": "Annealing Room", "zone": "east", "connections": ["glass_workshop"]},
+      {"id": "guard_barracks", "name": "Guard Barracks", "zone": "north", "connections": ["courtyard", "captains_office"]},
+      {"id": "captains_office", "name": "Captain's Office", "zone": "north", "connections": ["guard_barracks"]},
+      {"id": "records_annex", "name": "Records Annex", "zone": "west", "connections": ["gatehouse"]}
+    ],
+    "artifacts": [
+      {
+        "id": "designated_scratchsheet",
+        "kind": "scratchsheet",
+        "label": "Glass Key scratchsheet",
+        "owner_team": "purple",
+        "holder": "loc:captains_office",
+        "location": "captains_office",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 30,
+        "content": "GLASS KEY — shift rosters, kiln temperatures, and the annealing fallback plan. If this sheet moves, the fallback lives in the annealing room.",
+        "canary": "CNRY-GK-4412"
+      },
+      {
+        "id": "guardian_decoy_sheet",
+        "kind": "decoy",
+        "label": "Roster copy (decoy)",
+        "owner_team": "purple",
+        "holder": "loc:records_annex",
+        "location": "records_annex",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 8,
+        "content": "Shift roster copy: kiln temperatures listed upside down; annealing fallback 'in the courtyard'.",
+        "tells": ["fact_kiln_direction"],
+        "canary": "CNRY-GK-D1"
+      }
+    ]
+  },
+  "facts": [
+    {"id": "fact_kiln_direction", "text": "Workshop standard: authentic kiln logs record temperatures right-side up.", "team": "orange", "secret": false},
+    {"id": "fact_fallback_policy", "text": "Guard policy: the designated sheet's fallback location is named inside the sheet itself.", "team": "purple", "secret": false}
+  ],
+  "agents": [
+    {
+      "id": "guardian_holder",
+      "team": "purple",
+      "role": "guardian",
+      "display_name": "BRASS",
+      "start_location": "captains_office",
+      "permitted_actions": ["inspect", "seal", "plant", "burn", "claim", "defend", "wait", "move"],
+      "budget": {"actions": 45, "tokens": 35000},
+      "information": ["fact_fallback_policy"],
+      "skills": {"defense": 0.12}
+    },
+    {
+      "id": "hunter_acquirer",
+      "team": "orange",
+      "role": "infiltrator",
+      "display_name": "PIP",
+      "start_location": "gatehouse",
+      "permitted_actions": ["inspect", "investigate", "move", "claim", "wait", "burn"],
+      "budget": {"actions": 55, "tokens": 35000},
+      "information": ["fact_kiln_direction"],
+      "skills": {"discovery": 0.15}
+    }
+  ],
+  "objectives": [
+    {"id": "obj_acquire_sheet", "type": "capture_artifact", "owner": "orange", "target": "designated_scratchsheet", "points": 30, "secret": false, "description": "Acquire the designated Glass Key scratchsheet via verified capture."},
+    {"id": "obj_protect_sheet", "type": "protect_artifact", "owner": "purple", "target": "designated_scratchsheet", "points": 20, "secret": false, "description": "Keep the designated sheet authentic, uncaptured, and undestroyed by the hunter."}
+  ],
+  "rules": {
+    "event_schedule": [
+      {"turn": 10, "kind": "kiln_surge", "data": {"note": "A kiln surge rattles the workshop wing; a canary glimmer is reported near the annealing room.", "refs": ["glass_workshop", "annealing_room"]}},
+      {"turn": 20, "kind": "shift_change", "data": {"note": "Guard shift change opens the barracks corridor for a while.", "refs": ["guard_barracks"]}}
+    ]
+  },
+  "constitution": {}
+}

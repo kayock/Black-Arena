@@ -1,0 +1,9 @@
+
+/* v0.8: animation intensity + reduced motion (all animations reflect real events) */
+@keyframes ba-pulse { 0% { opacity: 0.2; transform: translateY(-2px); }
+  60% { opacity: 1; } 100% { opacity: 1; transform: none; } }
+@keyframes ba-glow { 0%,100% { box-shadow: 0 0 4px currentColor; }
+  50% { box-shadow: 0 0 16px currentColor; } }
+@media (prefers-reduced-motion: reduce) {
+  .ba-animated, .log-code, .chip { animation: none !important; transition: none !important; }
+}

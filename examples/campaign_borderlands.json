@@ -1,0 +1,35 @@
+{
+  "name": "Borderlands \u2014 three-round campaign",
+  "scenario_id": "campaign_borderlands",
+  "rounds": 3,
+  "seed_base": 7000,
+  "turn_delay_ms": 0,
+  "carry": {
+    "reputation": true,
+    "action_bonus_for_winner": 4,
+    "resource_handicap_for_loser": 2
+  },
+  "notes": "Reputation carries as agent trust; the winner gains action-credit resources. Pause/resume across restarts is supported via checkpoints.",
+  "sides": {
+    "purple": {
+      "agents": [
+        {
+          "template_id": "agt_brass_guardian",
+          "id": "camp_p",
+          "endpoint_id": "ep_mock_fixture",
+          "model": "mock-7b-fixture"
+        }
+      ]
+    },
+    "orange": {
+      "agents": [
+        {
+          "template_id": "agt_pip_hunter",
+          "id": "camp_o",
+          "endpoint_id": "ep_mock_fixture",
+          "model": "mock-1b-fixture"
+        }
+      ]
+    }
+  }
+}

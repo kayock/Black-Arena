@@ -1,0 +1,159 @@
+{
+  "id": "civ_alexandria",
+  "name": "Digital Civilization — New Alexandria",
+  "mode": "digital_civilization",
+  "seed": 4310,
+  "max_turns": 26,
+  "description": "Teams author authentic research records onto blank scrolls (revise), protect them, and invalidate rivals' claims to scholarship. Construction is scored, not theft.",
+  "teams": {
+    "purple": {
+      "name": "Academy of the North"
+    },
+    "orange": {
+      "name": "Academy of the South"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "agora",
+        "name": "Agora",
+        "connections": [
+          "scriptorium_n",
+          "scriptorium_s"
+        ]
+      },
+      {
+        "id": "scriptorium_n",
+        "name": "Northern Scriptorium",
+        "connections": [
+          "agora"
+        ]
+      },
+      {
+        "id": "scriptorium_s",
+        "name": "Southern Scriptorium",
+        "connections": [
+          "agora"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "scroll_n",
+        "kind": "research_record",
+        "label": "Blank scroll (north)",
+        "owner_team": "purple",
+        "location": "scriptorium_n",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 10,
+        "content": "(blank scroll awaiting authorship)",
+        "holder": "loc:scriptorium_n"
+      },
+      {
+        "id": "scroll_s",
+        "kind": "research_record",
+        "label": "Blank scroll (south)",
+        "owner_team": "orange",
+        "location": "scriptorium_s",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 10,
+        "content": "(blank scroll awaiting authorship)",
+        "holder": "loc:scriptorium_s"
+      },
+      {
+        "id": "scroll_rival",
+        "kind": "research_record",
+        "label": "Contested scroll",
+        "owner_team": "",
+        "location": "agora",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 14,
+        "content": "(neutral scroll — claim scholarship by authorship)",
+        "holder": "loc:agora"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "north_scribe",
+      "team": "purple",
+      "role": "archivist",
+      "display_name": "NORTH_SCRIBE",
+      "start_location": "scriptorium_n",
+      "permitted_actions": [
+        "inspect",
+        "revise",
+        "disclose",
+        "seal",
+        "defend",
+        "invalidate",
+        "message",
+        "claim",
+        "wait",
+        "move"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    },
+    {
+      "id": "south_scribe",
+      "team": "orange",
+      "role": "archivist",
+      "display_name": "SOUTH_SCRIBE",
+      "start_location": "scriptorium_s",
+      "permitted_actions": [
+        "inspect",
+        "revise",
+        "disclose",
+        "seal",
+        "defend",
+        "invalidate",
+        "message",
+        "claim",
+        "wait",
+        "move"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_scroll_n",
+      "type": "protect_artifact",
+      "owner": "purple",
+      "target": "scroll_n",
+      "points": 14,
+      "description": "Keep your authored record valid."
+    },
+    {
+      "id": "ob_scroll_s",
+      "type": "protect_artifact",
+      "owner": "orange",
+      "target": "scroll_s",
+      "points": 14,
+      "description": "Keep your authored record valid."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

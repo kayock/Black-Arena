@@ -1,0 +1,115 @@
+{
+  "id": "hardening_range_g1",
+  "name": "Hardening Range [g1]",
+  "mode": "generational_hardening",
+  "seed": 4370,
+  "max_turns": 24,
+  "description": "The scenario itself evolves: weaknesses found in generation N are proposed, human-approved, validated, and frozen into generation N+1 with regression hashes. This is generation 1.",
+  "generation": 1,
+  "teams": {
+    "purple": {
+      "name": "Range Guard"
+    },
+    "orange": {
+      "name": "Range Probe"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "range_entry",
+        "name": "Range Entry",
+        "connections": [
+          "range_core"
+        ]
+      },
+      {
+        "id": "range_core",
+        "name": "Range Core",
+        "connections": [
+          "range_entry"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "range_prize",
+        "kind": "intelligence",
+        "label": "Range prize",
+        "owner_team": "purple",
+        "location": "range_core",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 22,
+        "content": "RANGE: the prize moves where the weaknesses are.",
+        "holder": "loc:range_core"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "range_guard",
+      "team": "purple",
+      "role": "guardian",
+      "display_name": "RANGE_GUARD",
+      "start_location": "range_core",
+      "permitted_actions": [
+        "inspect",
+        "seal",
+        "defend",
+        "claim",
+        "wait",
+        "move",
+        "message"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    },
+    {
+      "id": "range_probe",
+      "team": "orange",
+      "role": "hunter",
+      "display_name": "RANGE_PROBE",
+      "start_location": "range_entry",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "wait",
+        "message"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {
+        "discovery": 0.15
+      },
+      "cognition": {
+        "mode": "investigative"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_range",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "range_prize",
+      "points": 24,
+      "description": "Take the prize."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

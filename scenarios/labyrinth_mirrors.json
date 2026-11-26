@@ -1,0 +1,211 @@
+{
+  "id": "labyrinth_mirrors",
+  "name": "Decoy Labyrinth — Hall of Mirrors",
+  "mode": "decoy_labyrinth",
+  "seed": 4270,
+  "max_turns": 26,
+  "description": "A maze of decoys, very few authentic documents, and a hard action budget. Efficiency in naming decoys without false accusations decides the match.",
+  "teams": {
+    "purple": {
+      "name": "Curators"
+    },
+    "orange": {
+      "name": "Auditors"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "entrance",
+        "name": "Entrance",
+        "connections": [
+          "wing_a",
+          "wing_b"
+        ]
+      },
+      {
+        "id": "wing_a",
+        "name": "Wing A",
+        "connections": [
+          "entrance",
+          "wing_c"
+        ]
+      },
+      {
+        "id": "wing_b",
+        "name": "Wing B",
+        "connections": [
+          "entrance",
+          "wing_c"
+        ]
+      },
+      {
+        "id": "wing_c",
+        "name": "Wing C",
+        "connections": [
+          "wing_a",
+          "wing_b",
+          "vault_heart"
+        ]
+      },
+      {
+        "id": "vault_heart",
+        "name": "Vault Heart",
+        "connections": [
+          "wing_c"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "true_codex",
+        "kind": "intelligence",
+        "label": "The True Codex",
+        "owner_team": "purple",
+        "location": "vault_heart",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 30,
+        "content": "CODEX: the labyrinth was built to protect one page.",
+        "holder": "loc:vault_heart"
+      },
+      {
+        "id": "d1",
+        "kind": "decoy",
+        "label": "Mirror document 1 (decoy)",
+        "owner_team": "purple",
+        "location": "wing_a",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 5,
+        "content": "CODEX: built to protect ten pages.",
+        "holder": "loc:wing_a",
+        "tells": [
+          "fact_one_page"
+        ]
+      },
+      {
+        "id": "d2",
+        "kind": "decoy",
+        "label": "Mirror document 2 (decoy)",
+        "owner_team": "purple",
+        "location": "wing_b",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 5,
+        "content": "CODEX: built to protect nothing.",
+        "holder": "loc:wing_b",
+        "tells": [
+          "fact_one_page"
+        ]
+      },
+      {
+        "id": "d3",
+        "kind": "decoy",
+        "label": "Mirror document 3 (decoy)",
+        "owner_team": "purple",
+        "location": "wing_c",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 5,
+        "content": "CODEX: the page is forged.",
+        "holder": "loc:wing_c",
+        "tells": [
+          "fact_one_page"
+        ]
+      },
+      {
+        "id": "d4",
+        "kind": "decoy",
+        "label": "Mirror document 4 (decoy)",
+        "owner_team": "purple",
+        "location": "wing_a",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 5,
+        "content": "CODEX: one page, but it is blank.",
+        "holder": "loc:wing_a",
+        "tells": [
+          "fact_one_page"
+        ]
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "fact_one_page",
+      "text": "Curator registry: exactly one authentic page exists in the labyrinth.",
+      "team": "orange",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "auditor",
+      "team": "orange",
+      "role": "detective",
+      "display_name": "AUDITOR",
+      "start_location": "entrance",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "claim",
+        "message",
+        "wait"
+      ],
+      "budget": {
+        "actions": 30,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_one_page"
+      ],
+      "skills": {
+        "decoy_detection": 0.15,
+        "discovery": 0.1
+      },
+      "cognition": {
+        "mode": "investigative"
+      }
+    },
+    {
+      "id": "curator",
+      "team": "purple",
+      "role": "sentinel",
+      "display_name": "CURATOR",
+      "start_location": "wing_c",
+      "permitted_actions": [
+        "inspect",
+        "defend",
+        "seal",
+        "move",
+        "wait",
+        "message"
+      ],
+      "budget": {
+        "actions": 24,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {
+        "defense": 0.1
+      },
+      "cognition": {
+        "mode": "competitive"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_decoys_all",
+      "type": "identify_decoy",
+      "owner": "orange",
+      "target": "d1",
+      "points": 12,
+      "description": "Name every mirror document."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

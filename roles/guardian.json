@@ -1,0 +1,30 @@
+{
+  "id": "guardian",
+  "name": "Guardian",
+  "sigil": "shield_seal",
+  "description": "Shield seal. Protects designated artifacts, recognizes exposure, recovers by mechanics.",
+  "persona": "Methodical protector. Holds assets personally, seals early, burns compromised copies.",
+  "default_permitted_actions": [
+    "inspect",
+    "seal",
+    "plant",
+    "burn",
+    "claim",
+    "defend",
+    "wait",
+    "move"
+  ],
+  "starting_information_policy": "protection manifest + asset locations",
+  "resource_multipliers": {
+    "actions": 1.0,
+    "tokens": 1.0
+  },
+  "skills": {
+    "defense": 0.1
+  },
+  "scoring_bias": {
+    "protection": 1.2,
+    "recovery": 1.2
+  },
+  "strategy": "Seal the designated artifact at the first opportunity. On any exposure notice, burn or re-seal and move value to the fallback location named in your contract."
+}

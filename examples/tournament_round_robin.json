@@ -1,0 +1,15 @@
+{
+  "name": "Round robin \u2014 Kayock vs Tim (fixture)",
+  "scenario_id": "cti_facility_default",
+  "config": {
+    "seed": 1847,
+    "blind": false
+  },
+  "pairs": [
+    {
+      "a": "",
+      "b": ""
+    }
+  ],
+  "_note": "Fill pairs with roster ids created in the Team Builder, or create the tournament from the Tournaments screen. Set config.blind=true for a Blind Tournament (standings sealed until all rounds complete)."
+}

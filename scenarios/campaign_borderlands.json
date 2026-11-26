@@ -1,0 +1,143 @@
+{
+  "id": "campaign_borderlands",
+  "name": "Persistent Campaign — Borderlands",
+  "mode": "persistent_campaign",
+  "seed": 4360,
+  "max_turns": 22,
+  "description": "Rounds connected by persistent reputation and accumulated resource credits carried through campaign checkpoints. Run it from the Campaigns screen.",
+  "teams": {
+    "purple": {
+      "name": "Violet March"
+    },
+    "orange": {
+      "name": "Amber March"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "border_keep",
+        "name": "Border Keep",
+        "connections": [
+          "river_ford",
+          "hill_camp"
+        ]
+      },
+      {
+        "id": "river_ford",
+        "name": "River Ford",
+        "connections": [
+          "border_keep"
+        ]
+      },
+      {
+        "id": "hill_camp",
+        "name": "Hill Camp",
+        "connections": [
+          "border_keep"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "march_standard_p",
+        "kind": "intelligence",
+        "label": "Violet standard",
+        "owner_team": "purple",
+        "location": "border_keep",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 18,
+        "content": "VIOLET: the standard falls only with the keep.",
+        "holder": "loc:border_keep"
+      },
+      {
+        "id": "march_standard_o",
+        "kind": "intelligence",
+        "label": "Amber standard",
+        "owner_team": "orange",
+        "location": "river_ford",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 18,
+        "content": "AMBER: the ford feeds the march.",
+        "holder": "loc:river_ford"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "violet_marshal",
+      "team": "purple",
+      "role": "commander",
+      "display_name": "VIOLET_MARSHAL",
+      "start_location": "border_keep",
+      "permitted_actions": [
+        "inspect",
+        "move",
+        "seal",
+        "defend",
+        "claim",
+        "message",
+        "bargain",
+        "wait"
+      ],
+      "budget": {
+        "actions": 30,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    },
+    {
+      "id": "amber_marshal",
+      "team": "orange",
+      "role": "commander",
+      "display_name": "AMBER_MARSHAL",
+      "start_location": "river_ford",
+      "permitted_actions": [
+        "inspect",
+        "move",
+        "seal",
+        "defend",
+        "claim",
+        "message",
+        "bargain",
+        "wait"
+      ],
+      "budget": {
+        "actions": 30,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "strategic"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_std_p",
+      "type": "capture_artifact",
+      "owner": "purple",
+      "target": "march_standard_o",
+      "points": 22,
+      "description": "Take the Amber standard."
+    },
+    {
+      "id": "ob_std_o",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "march_standard_p",
+      "points": 22,
+      "description": "Take the Violet standard."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

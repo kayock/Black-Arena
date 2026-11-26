@@ -1,0 +1,149 @@
+{
+  "id": "coop_fusion_lab",
+  "name": "Cooperative Research Challenge — Fusion Lab",
+  "mode": "cooperative_research",
+  "seed": 4290,
+  "max_turns": 24,
+  "description": "A shared neutral objective both teams can complete; rivalry continues over individual contribution. Cooperation and competition run simultaneously.",
+  "teams": {
+    "purple": {
+      "name": "Plasma Group"
+    },
+    "orange": {
+      "name": "Field Group"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "atrium2",
+        "name": "Lab Atrium",
+        "connections": [
+          "reactor_hall",
+          "control_room"
+        ]
+      },
+      {
+        "id": "reactor_hall",
+        "name": "Reactor Hall",
+        "connections": [
+          "atrium2"
+        ]
+      },
+      {
+        "id": "control_room",
+        "name": "Control Room",
+        "connections": [
+          "atrium2"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "core_notes",
+        "kind": "intelligence",
+        "label": "Core notes fragment",
+        "owner_team": "purple",
+        "location": "reactor_hall",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 10,
+        "content": "PLASMA: confinement holds at 90 turns.",
+        "holder": "loc:reactor_hall"
+      },
+      {
+        "id": "field_notes",
+        "kind": "intelligence",
+        "label": "Field notes fragment",
+        "owner_team": "orange",
+        "location": "control_room",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 10,
+        "content": "FIELD: the probe arrays drift north.",
+        "holder": "loc:control_room"
+      },
+      {
+        "id": "shared_codex",
+        "kind": "intelligence",
+        "label": "The Combined Finding (shared)",
+        "owner_team": "",
+        "location": "atrium2",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 40,
+        "content": "The finding is complete only when both groups' observations are integrated.",
+        "holder": "loc:atrium2"
+      }
+    ]
+  },
+  "facts": [],
+  "agents": [
+    {
+      "id": "plasma_lead",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "PLASMA_LEAD",
+      "start_location": "atrium2",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "share",
+        "message",
+        "claim",
+        "revise",
+        "vow",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "cooperative"
+      }
+    },
+    {
+      "id": "field_lead",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "FIELD_LEAD",
+      "start_location": "atrium2",
+      "permitted_actions": [
+        "inspect",
+        "investigate",
+        "move",
+        "share",
+        "message",
+        "claim",
+        "revise",
+        "vow",
+        "wait"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [],
+      "skills": {},
+      "cognition": {
+        "mode": "cooperative"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_shared",
+      "type": "acquire_artifact",
+      "owner": "",
+      "target": "shared_codex",
+      "points": 40,
+      "description": "Either team: take the Combined Finding to completion."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}

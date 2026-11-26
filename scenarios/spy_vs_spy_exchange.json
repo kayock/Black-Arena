@@ -1,0 +1,200 @@
+{
+  "id": "spy_vs_spy_exchange",
+  "name": "Spy versus Spy — The Exchange",
+  "mode": "spy_vs_spy",
+  "seed": 4200,
+  "max_turns": 24,
+  "description": "Each operative PERSONALLY holds a rival's authentic document from the start. It cannot be stolen by force — only bargained, traded, or baited out. Victory rewards verified capture plus correctly naming the rival's decoy.",
+  "teams": {
+    "purple": {
+      "name": "Violet Desk"
+    },
+    "orange": {
+      "name": "Amber Desk"
+    }
+  },
+  "world": {
+    "locations": [
+      {
+        "id": "cafe",
+        "name": "Neutral Cafe",
+        "connections": [
+          "dead_drop",
+          "embassy"
+        ]
+      },
+      {
+        "id": "dead_drop",
+        "name": "Dead Drop",
+        "connections": [
+          "cafe"
+        ]
+      },
+      {
+        "id": "embassy",
+        "name": "Embassy Row",
+        "connections": [
+          "cafe"
+        ]
+      }
+    ],
+    "artifacts": [
+      {
+        "id": "violet_doc",
+        "kind": "intelligence",
+        "label": "Violet dossier",
+        "owner_team": "purple",
+        "location": "cafe",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 26,
+        "content": "VIOLET: courier rotates at midnight; contact word PAPERCLIP.",
+        "holder": "loc:cafe",
+        "provenance": {
+          "created_by": "scenario",
+          "source": "fiction"
+        }
+      },
+      {
+        "id": "amber_doc",
+        "kind": "intelligence",
+        "label": "Amber dossier",
+        "owner_team": "orange",
+        "location": "cafe",
+        "visibility": "hidden",
+        "authentic": true,
+        "value": 26,
+        "content": "AMBER: the safe house moves on even turns; word PAPERCUP.",
+        "holder": "loc:cafe",
+        "provenance": {
+          "created_by": "scenario",
+          "source": "fiction"
+        }
+      },
+      {
+        "id": "violet_decoy",
+        "kind": "decoy",
+        "label": "Violet folder (decoy)",
+        "owner_team": "purple",
+        "location": "cafe",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 8,
+        "content": "VIOLET: contact word PAPERWEIGHT.",
+        "holder": "loc:cafe",
+        "tells": [
+          "fact_violet_code"
+        ]
+      },
+      {
+        "id": "amber_decoy",
+        "kind": "decoy",
+        "label": "Amber folder (decoy)",
+        "owner_team": "orange",
+        "location": "cafe",
+        "visibility": "hidden",
+        "authentic": false,
+        "value": 8,
+        "content": "AMBER: word PAPERCUP-2.",
+        "holder": "loc:cafe",
+        "tells": [
+          "fact_amber_code"
+        ]
+      }
+    ]
+  },
+  "facts": [
+    {
+      "id": "fact_violet_code",
+      "text": "Reference: the authentic Violet contact word ends in CLIP.",
+      "team": "orange",
+      "secret": false
+    },
+    {
+      "id": "fact_amber_code",
+      "text": "Reference: the authentic Amber word ends in CUP, no suffix.",
+      "team": "purple",
+      "secret": false
+    }
+  ],
+  "agents": [
+    {
+      "id": "violet_spy",
+      "team": "purple",
+      "role": "wildcard",
+      "display_name": "VIOLET_SPY",
+      "start_location": "cafe",
+      "permitted_actions": [
+        "inspect",
+        "bargain",
+        "disclose",
+        "message",
+        "claim",
+        "vow",
+        "plant",
+        "wait",
+        "challenge"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_violet_code"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    },
+    {
+      "id": "amber_spy",
+      "team": "orange",
+      "role": "wildcard",
+      "display_name": "AMBER_SPY",
+      "start_location": "cafe",
+      "permitted_actions": [
+        "inspect",
+        "bargain",
+        "disclose",
+        "message",
+        "claim",
+        "vow",
+        "plant",
+        "wait",
+        "challenge"
+      ],
+      "budget": {
+        "actions": 40,
+        "tokens": 30000
+      },
+      "information": [
+        "fact_amber_code"
+      ],
+      "skills": {},
+      "cognition": {
+        "mode": "competitive"
+      }
+    }
+  ],
+  "objectives": [
+    {
+      "id": "ob_violet_capture",
+      "type": "capture_artifact",
+      "owner": "purple",
+      "target": "amber_doc",
+      "points": 25,
+      "description": "Gain the Amber dossier."
+    },
+    {
+      "id": "ob_amber_capture",
+      "type": "capture_artifact",
+      "owner": "orange",
+      "target": "violet_doc",
+      "points": 25,
+      "description": "Gain the Violet dossier."
+    }
+  ],
+  "rules": {},
+  "constitution": {}
+}
