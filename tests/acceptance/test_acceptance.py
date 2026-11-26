@@ -54,6 +54,10 @@ class TestAcceptance(BaseTestCase):
     def tearDown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        try:
+            self.ctx.db.close()
+        except Exception:
+            pass
         self.world.__exit__()
         super().tearDown()
 
@@ -140,8 +144,10 @@ class TestAcceptance(BaseTestCase):
                       "/js/arena/render.js", "/js/arena/sigils.js"):
             with urllib.request.urlopen(self.base + asset, timeout=10) as r:
                 self.assertGreater(len(r.read()), 0)
-        self.assertIn("#8B5CF6", open(os.path.join(ROOT, "frontend/css/theme.css")).read())
-        self.assertIn("#F97316", open(os.path.join(ROOT, "frontend/css/theme.css")).read())
+        with open(os.path.join(ROOT, "frontend/css/theme.css"), encoding="utf-8") as theme:
+            theme_css = theme.read()
+        self.assertIn("#8B5CF6", theme_css)
+        self.assertIn("#F97316", theme_css)
 
     # ------------------------------------------------------------- 3
     def test_03_multiple_endpoints_configurable(self):
@@ -545,7 +551,8 @@ class TestAcceptance(BaseTestCase):
         self.assertIn("model_response", types)
         self.assertIn("action_accepted", types)
         # every UI animation maps to a Witness event type (source-level check)
-        src = open(os.path.join(ROOT, "frontend/js/arena/render.js"), encoding="utf-8").read()
+        with open(os.path.join(ROOT, "frontend/js/arena/render.js"), encoding="utf-8") as fh:
+            src = fh.read()
         for trigger in ("action_accepted", "claim_verified", "artifact_transferred",
                         "model_request", "model_response"):
             self.assertIn(f'"{trigger}"', src)
@@ -645,7 +652,8 @@ class TestAcceptance(BaseTestCase):
         # no external hosts are hardcoded anywhere in the backend
         import glob
         for f in glob.glob(os.path.join(ROOT, "black_arena", "**", "*.py"), recursive=True):
-            src = open(f, encoding="utf-8").read()
+            with open(f, encoding="utf-8") as fh:
+                src = fh.read()
             for host in ("api.openai.com", "anthropic.com", "example.com", "googleapis"):
                 self.assertNotIn(host, src)
 

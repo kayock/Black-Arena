@@ -305,8 +305,10 @@ class TestProviders(unittest.TestCase):
         enc = KasaProvider._encrypt(json.dumps(req).encode())
         self.assertEqual(KasaProvider._decrypt(enc[4:]).decode(), json.dumps(req))
         # the module defines no switching call anywhere
-        src = open(os.path.join(os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__))), "black_arena/energy/providers.py")).read()
+        providers_path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "black_arena/energy/providers.py")
+        with open(providers_path, encoding="utf-8") as fh:
+            src = fh.read()
         self.assertNotIn('"set_relay_state"', src,
                          "no switching JSON command may exist anywhere in code")
         self.assertNotIn("/relay/", src)

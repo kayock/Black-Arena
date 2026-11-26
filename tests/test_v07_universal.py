@@ -18,6 +18,22 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from tests.test_reliability import AppHarness
 
 
+
+def _close_proc(p):
+    try:
+        p.terminate()
+        p.wait(timeout=5)
+    except Exception:
+        try:
+            p.kill(); p.wait(timeout=5)
+        except Exception:
+            pass
+    try:
+        if getattr(p, "stdout", None):
+            p.stdout.close()
+    except Exception:
+        pass
+
 class TestUniversalParticipants(AppHarness):
     def setUp(self):
         super().setUp()
@@ -58,8 +74,13 @@ class TestUniversalParticipants(AppHarness):
                 port = int(_re.search(r":(\d+)", line).group(1))
                 break
         if port is None:
-            proc.terminate()
-            proc.wait(timeout=5)
+            try:
+                p.terminate(); p.wait(timeout=5)
+            finally:
+                try:
+                    if p.stdout: p.stdout.close()
+                except Exception:
+                    pass
             raise AssertionError(f"reference participant did not start: {line!r}")
         return p, f"http://127.0.0.1:{port}"
 
@@ -128,7 +149,7 @@ class TestUniversalParticipants(AppHarness):
             self.assertIn("action_received", kinds)
             self.assertNotIn("host_admin", kinds)
         finally:
-            proc.terminate()
+            _close_proc(proc)
 
     # ------------------------------------------------------------ 6: external vs external
     def test_external_versus_external(self):
@@ -171,10 +192,8 @@ class TestUniversalParticipants(AppHarness):
                                 for e in events["events"]
                                 if e["type"] == "action_submitted"))
         finally:
-            s1.terminate()
-            s1.wait(timeout=5)
-            s2.terminate()
-            s2.wait(timeout=5)
+            _close_proc(s1)
+            _close_proc(s2)
 
     # ------------------------------------------------------------ 10/11: malformed + stale
     def test_malformed_and_stale_submissions_rejected(self):

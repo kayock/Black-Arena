@@ -16,3 +16,6 @@ venv/
 credentials*
 private/
 research_private/
+# Local verification artifacts (safe to keep locally; not for public push)
+docs/screenshots-v081/*.png.bak
+*.sqlite

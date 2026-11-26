@@ -1040,7 +1040,15 @@ def _tour_delete(ctx, rest, query, body):
 
 @route("GET", "research", 1)
 def _research(ctx, rest, query, body):
-    if rest[0] == "summary":
+    """Unified research router.
+
+    v0.8.1: a later duplicate GET/research arity-1 registration for the
+    architectures report was overwriting this handler, so ``/api/research/summary``
+    and ``/api/research/export`` returned 404. All research arity-1 resources are
+    dispatched here.
+    """
+    what = rest[0]
+    if what == "summary":
         matches = ctx.db.list_matches()
         rows = []
         for m in matches:
@@ -1058,16 +1066,6 @@ def _research(ctx, rest, query, body):
                          "team_totals": team_scores, "agent_totals": agent_scores,
                          "models": models, "created_at": m["created_at"]})
         # aggregate per model label
-        agg: dict = {}
-        for r in rows:
-            for lbl in r["models"]:
-                a = agg.setdefault(lbl, {"matches": 0, "wins": 0, "avg_total": 0.0, "_sum": 0.0})
-                a["matches"] += 1
-                if r["winner"]:
-                    pass
-                for aid, tot in r["agent_totals"].items():
-                    pass
-        # simpler: per-model aggregate of its agents' totals
         agg2: dict = {}
         for m in matches:
             scores = ctx.db.get_scores(m["id"])
@@ -1085,7 +1083,7 @@ def _research(ctx, rest, query, body):
                      "wins": v["wins"]} for k, v in agg2.items()]
         by_model.sort(key=lambda x: -x["avg_agent_total"])
         return 200, {"matches": rows, "by_model": by_model}
-    if rest[0] == "export":
+    if what == "export":
         import csv
         import io
         out = io.StringIO()
@@ -1102,6 +1100,8 @@ def _research(ctx, rest, query, body):
                     w.writerow([m["id"], m["title"], m["mode"], m["seed"], m.get("kind", "live"),
                                 m["status"], m.get("winner", ""), s["subject"], _team_total(s)])
         return 200, {"csv": out.getvalue()}
+    if what == "architectures":
+        return _research_architectures_payload(ctx)
     raise ApiError(404, "unknown research resource")
 
 
@@ -2245,14 +2245,15 @@ def _settings_scheduler(ctx, rest, query, body):
     return 200, {"ok": True, "config": cfg}
 
 
-@route("GET", "research", 1)
-def _research_architectures(ctx, rest, query, body):
+def _research_architectures_payload(ctx):
     """Architecture benchmarking report: compares ORGANIZATIONS from recorded
     matches. Self-reported platform metadata is labeled reported; everything
     else is independently observed from Witness logs. Controlled repeated
-    trials matter: one match never declares an architecture superior."""
-    if rest[0] != "architectures":
-        raise ApiError(404, "unknown research resource")
+    trials matter: one match never declares an architecture superior.
+
+    Dispatched via ``GET /api/research/architectures`` from the unified
+    ``_research`` router (v0.8.1) so it cannot overwrite summary/export.
+    """
     rows = ctx.db.query("SELECT * FROM matches WHERE status='completed' ORDER BY rowid DESC LIMIT 200")
     archs = {}
     for r in rows:

@@ -22,6 +22,24 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REF = os.path.join(ROOT, "examples", "reference_participants")
 
 
+def _terminate_proc(p):
+    """Terminate a helper process and close its stdout pipe (avoids ResourceWarnings)."""
+    try:
+        p.terminate()
+        p.wait(timeout=5)
+    except Exception:
+        try:
+            p.kill()
+            p.wait(timeout=5)
+        except Exception:
+            pass
+    try:
+        if p.stdout:
+            p.stdout.close()
+    except Exception:
+        pass
+
+
 def start_participant(args):
     p = subprocess.Popen([sys.executable] + args, cwd=ROOT,
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -34,10 +52,10 @@ def start_participant(args):
             port = int(re.search(r":(\d+)", line).group(1))
             break
     if port is None:
-        p.terminate()
-        p.wait(timeout=5)
+        _terminate_proc(p)
         raise AssertionError(f"participant did not start: {line!r}")
     p.url = f"http://127.0.0.1:{port}"
+    p.ba_terminate = lambda: _terminate_proc(p)
     return p
 
 
@@ -49,6 +67,7 @@ def start_mock_inference():
     assert "MOCK INFERENCE FIXTURE" in line, line
     port = int(re.search(r":(\d+)", line).group(1))
     p.url = f"http://127.0.0.1:{port}"
+    p.ba_terminate = lambda: _terminate_proc(p)
     return p
 
 
@@ -105,11 +124,9 @@ class TestLiveIntelligence(AppHarness):
             _, prov = self.api(self.base, "GET", f"/api/matches/{mid}/provenance")
             self.assertEqual(prov["agents"]["llm_o1"]["inference"], "mock_inference_fixture")
             self.assertEqual(prov["verification"], "fixture")
-            proc.terminate()
-            proc.wait(timeout=5)
+            proc.ba_terminate()
         finally:
-            mock.terminate()
-            mock.wait(timeout=5)
+            mock.ba_terminate()
 
     # ---- 16: inference failure without invented actions
     def test_inference_failure_reports_never_invent_actions(self):
@@ -150,8 +167,7 @@ class TestLiveIntelligence(AppHarness):
                                          if e["type"] == "model_error"],
                             "the inference failures must be visible to the researcher")
         finally:
-            proc.terminate()
-            proc.wait(timeout=5)
+            proc.ba_terminate()
 
     # ---- 17: genuine vs fixture labeling; 18: fixture exclusion from rankings
     def test_execution_classification_and_ranking_exclusion(self):
@@ -240,10 +256,11 @@ class TestLiveIntelligence(AppHarness):
     def test_version_reporting_consistent(self):
         with open(os.path.join(ROOT, "black_arena", "VERSION.txt")) as f:
             v = f.read().strip()
-        self.assertEqual(v, "0.8.0")
+        self.assertEqual(v, "0.8.1")
         _, meta = self.api(self.base, "GET", "/api/meta")
         self.assertEqual(meta.get("version"), v)
-        install = open(os.path.join(ROOT, "install.sh")).read()
+        with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as fh:
+            install = fh.read()
         self.assertNotIn("v0.1.0 installer", install)
 
 
@@ -266,8 +283,7 @@ class TestConformanceSuite(AppHarness):
                           f"conformance crashed:\n{out[-800:]}\nSTDERR:\n{r.stderr[-3000:]}")
             self.assertEqual(r.returncode, 0, f"conformance failures:\n{out[-1500:]}")
         finally:
-            proc.terminate()
-            proc.wait(timeout=5)
+            proc.ba_terminate()
 
 
 if __name__ == "__main__":

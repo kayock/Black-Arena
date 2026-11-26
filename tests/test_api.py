@@ -47,6 +47,10 @@ class TestAPI(BaseTestCase):
     def tearDown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        try:
+            self.ctx.db.close()
+        except Exception:
+            pass
         self.world.__exit__()
         super().tearDown()
 

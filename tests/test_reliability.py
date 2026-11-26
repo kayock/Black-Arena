@@ -66,6 +66,12 @@ class AppHarness(BaseTestCase):
     def tearDown(self):
         self.httpd.shutdown()
         self.httpd.server_close()
+        # Close the app's Database (distinct from BaseTestCase.self.db) so WAL
+        # reader-pool connections do not leak ResourceWarnings.
+        try:
+            self.ctx.db.close()
+        except Exception:
+            pass
         self.world.__exit__()
         super().tearDown()
 

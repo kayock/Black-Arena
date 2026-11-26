@@ -2,6 +2,22 @@
 
 All notable changes to Black Arena are documented here. The engine name is Meridian; the application and project identity is Black Arena.
 
+## 0.8.1 — Stability Patch
+
+### Fixed
+- **First-Competition Setup**: the setup form panel was constructed but never appended to the screen body, so only the title/subtitle rendered. The panel is now attached; purple/orange endpoint selects each receive independent option nodes; mode filter, token budget, action budget, and optional energy telemetry controls are exposed using existing APIs.
+- **Swarm Command**: initial `renderNodes()` called `document.getElementById("sw-count")` before the screen was attached to the document, throwing and blanking the screen. Layout now uses in-memory element references; agent add/remove, save/reload via localStorage, and roster JSON generation remain available.
+- **Research History**: a second `@route("GET", "research", 1)` registration for architecture benchmarks overwrote the summary/export handler, so `/api/research/summary` returned 404. Research resources are dispatched from a single unified handler; architectures, summary, and export coexist.
+- **Resource cleanup**: AppHarness / API / acceptance tearDown now close the app Database (writer + WAL reader pool). File reads in acceptance offline checks and version consistency tests use context managers.
+
+### Docs
+- Corrected the live-inference gate documentation: the executable test is
+  `tests.acceptance.test_acceptance.TestAcceptance.test_live_inference_roundtrip`
+  with `BLACK_ARENA_LIVE_ENDPOINT` and `BLACK_ARENA_LIVE_MODEL` (not `tests.test_live_endpoint`).
+
+### Tests
+- Added `tests/test_v081_stability.py` covering the three confirmed defects (frontend source contracts + API routing coexistence).
+
 ## [0.5.0] — Research Edition
 
 ### Added — Engine (Meridian v0.5)

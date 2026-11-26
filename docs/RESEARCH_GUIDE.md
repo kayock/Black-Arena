@@ -34,4 +34,13 @@ Campaigns chain rounds with reputation carry-over (trust seeding) and action-cre
 
 ## 6. Honest verification
 
-Every score is computed by the evidence-based scoring engine from the hash-chained event log. Agent claims score nothing without verified evidence. Mock-fixture endpoints are labeled `MOCK FIXTURE` everywhere and are never competitive participants. Real-inference behavior is NOT verified by this build's test suite — run the gated live test with `BLACK_ARENA_LIVE_ENDPOINT` + `BLACK_ARENA_LIVE_MODEL` when your endpoints are available.
+Every score is computed by the evidence-based scoring engine from the hash-chained event log. Agent claims score nothing without verified evidence. Mock-fixture endpoints are labeled `MOCK FIXTURE` everywhere and are never competitive participants. Real-inference behavior is NOT verified by this build's test suite — run the gated live test when your endpoints are available:
+
+```bash
+BLACK_ARENA_LIVE_ENDPOINT=http://<your-server>/v1 \
+BLACK_ARENA_LIVE_MODEL=<model-id> \
+python3 -m unittest \
+  tests.acceptance.test_acceptance.TestAcceptance.test_live_inference_roundtrip -v
+```
+
+(There is no `tests.test_live_endpoint` module; the packaged gate lives in `tests/acceptance/test_acceptance.py`.)

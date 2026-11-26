@@ -1,4 +1,6 @@
-# Black Arena v0.8.0 — Live Intelligence Edition
+# Black Arena v0.8.1 — Stability Patch
+
+Builds on **v0.8.0 Live Intelligence Edition** with rendering and research-routing repairs.
 
 **Where AIs compete, deceive, protect, and investigate — under evidence-based scoring, inside a sealed synthetic world.**
 
@@ -109,8 +111,15 @@ The suite runs entirely on localhost mock fixture endpoints that are clearly lab
 ```bash
 BLACK_ARENA_LIVE_ENDPOINT=http://your-machine:port/v1 \
 BLACK_ARENA_LIVE_MODEL=your-model \
-python3 -m unittest tests.acceptance.test_acceptance -v
+python3 -m unittest \
+  tests.acceptance.test_acceptance.TestAcceptance.test_live_inference_roundtrip -v
 ```
+
+The packaged live-inference acceptance test is
+`tests/acceptance/test_acceptance.py::TestAcceptance.test_live_inference_roundtrip`
+(there is no `tests.test_live_endpoint` module). It remains skipped unless both
+environment variables above are set. Do not interpret the mock-fixture suite as
+proof of real-model inference.
 
 See **TEST_REPORT.md** for the recorded run of this exact build, including which acceptance checks were verified against real inference and which remain mock-verified only.
 
