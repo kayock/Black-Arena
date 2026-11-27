@@ -98,7 +98,13 @@ function endpointModal(existing, kinds) {
   const topPIn = el("input", { type: "number", step: "0.01", value: existing?.params?.top_p ?? "" });
   const maxTokIn = el("input", { type: "number", value: existing?.params?.max_tokens ?? "" });
   const ctxIn = el("input", { type: "number", value: existing?.params?.num_ctx ?? "", placeholder: "context (ollama num_ctx)" });
-  const timeoutIn = el("input", { type: "number", value: existing?.params?.timeout ?? 60 });
+  const timeoutIn = el("input", { type: "number", value: existing?.params?.timeout ?? 1800,
+      title: "endpoint inference timeout in seconds — v0.8.4 default 1800 s for slow local models; discovery/health probes keep short independent timeouts" });
+  const protoIn = el("select", { title: "action protocol for models on this endpoint" },
+    el("option", { value: "auto", selected: (existing?.params?.protocol || "auto") === "auto" }, "auto (deterministic detection)"),
+    el("option", { value: "meridian_native", selected: existing?.params?.protocol === "meridian_native" }, "meridian native"),
+    el("option", { value: "als_text_helper", selected: existing?.params?.protocol === "als_text_helper" }, "ALS text-helper"),
+    el("option", { value: "openai_tool_calls", selected: existing?.params?.protocol === "openai_tool_calls" }, "OpenAI native tool calling"));
   const thinkSel = el("select", {},
     el("option", { value: "" }, "provider default"),
     el("option", { value: "true", selected: existing?.params?.thinking === true }, "thinking on"),
@@ -115,7 +121,8 @@ function endpointModal(existing, kinds) {
       el("label", { class: "field" }, "top_p", topPIn),
       el("label", { class: "field" }, "max tokens", maxTokIn),
       el("label", { class: "field" }, "context size", ctxIn),
-      el("label", { class: "field" }, "timeout (s)", timeoutIn),
+      el("label", { class: "field" }, "inference timeout (seconds, default 1800)", timeoutIn),
+      el("label", { class: "field" }, "action protocol", protoIn),
       el("label", { class: "field" }, "thinking control", thinkSel),
       el("label", { class: "field", style: { gridColumn: "1 / -1" } }, "extra params (JSON, passed through verbatim)", extraIn)),
     el("div", { class: "muted", style: { fontSize: "11px" } },
@@ -140,6 +147,8 @@ function endpointModal(existing, kinds) {
       if (maxTokIn.value !== "") params.max_tokens = Number(maxTokIn.value);
       if (ctxIn.value !== "") params.num_ctx = Number(ctxIn.value);
       if (timeoutIn.value !== "") params.timeout = Number(timeoutIn.value);
+      if (protoIn.value && protoIn.value !== "auto") params.protocol = protoIn.value;
+      else delete params.protocol;
       if (thinkSel.value) params.thinking = thinkSel.value === "true";
       Object.assign(params, extra);
       const payload = {

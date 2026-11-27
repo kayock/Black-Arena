@@ -19,7 +19,7 @@ for side in purple orange; do
 done
 open_page setup
 agent-browser eval "(() => { const g=id=>document.getElementById(id); const em=g('su-execution-mode'); em.value='fixture'; em.dispatchEvent(new Event('change',{bubbles:true})); const ps=g('su-purple-ep'), os=g('su-orange-ep'); ps.value=[...ps.options].find(function(o){return o.textContent.indexOf('SetupFlow purple')>=0;}).value; os.value=[...os.options].find(function(o){return o.textContent.indexOf('SetupFlow orange')>=0;}).value; ps.dispatchEvent(new Event('change',{bubbles:true})); os.dispatchEvent(new Event('change',{bubbles:true})); g('su-purple-model').value='fixture-purple-7b'; g('su-orange-model').value='fixture-orange-3b'; return 'fixture mode + models'; })()" >/dev/null 2>&1
-agent-browser find text "run preflight validation" click >/dev/null 2>&1; agent-browser wait 1500 >/dev/null 2>&1
+cb=$(click_button "run preflight validation") >/dev/null 2>&1; agent-browser wait 1500 >/dev/null 2>&1
 txt=$(agent-browser eval "document.getElementById('su-preflight').textContent" 2>/dev/null | tr -d '"')
 assert_contains "preflight produces verdict" "$txt" "validated configuration bound"
 if agent-browser eval "!document.getElementById('su-start').disabled" | grep -q true; then ok "start competition enabled after preflight"; else fail "start button still disabled"; fi

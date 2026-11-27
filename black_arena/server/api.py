@@ -83,6 +83,13 @@ def _health(ctx, rest, query, body):
                  "sse_clients": ctx.hub.subscriber_count()}
 
 
+@route("GET", "protocols", 0)
+def _protocols_list(ctx, rest, query, body):
+    """v0.8.4: registered action protocol adapters (extensible registry)."""
+    from ..agents.protocols import list_protocols
+    return 200, {"protocols": list_protocols()}
+
+
 @route("GET", "meta", 0)
 def _meta(ctx, rest, query, body):
     return 200, {
@@ -638,6 +645,7 @@ def _match_create(ctx, rest, query, body):
         cfg["validated_config"] = (val or {}).get("config")
         cfg["requested_config"] = (val or {}).get("config")
     cfg["requested_seed"] = seed
+    cfg["role_reversal"] = bool(body.get("role_reversal")) or bool(cfg.get("role_reversal"))
     ctx.db.create_match({
         "id": mid,
         "title": (body.get("title") or f"{s['name']} — {now_iso()[:16]}")[:160],
@@ -701,6 +709,9 @@ def _resolve_roster(ctx, scenario, roster) -> dict:
                 "start_location": ent.get("start_location") or tdef.get("start_location") or "",
                 "memory": ent.get("memory") or tdef.get("memory") or {},
                 "cognition": ent.get("cognition") or tdef.get("cognition") or {},
+                "protocol": (ent.get("protocol") or tdef.get("protocol")
+                             or (ep or {}).get("params", {}).get("protocol") or "auto"),
+                "context_policy": ent.get("context_policy") or tdef.get("context_policy") or {},
                 "remote": ent.get("remote"),
                 "human": bool(ent.get("human") or tdef.get("human") or False),
                 "participant_id": ent.get("participant_id"),
@@ -793,7 +804,7 @@ def _match_control(ctx, rest, query, body, action):
                     mid, ctx.db, broadcast=ctx.hub.broadcast,
                     turn_delay_ms=int(cfg.get("turn_delay_ms", 350)),
                     prompt_max_chars=int(cfg.get("prompt_max_chars", 24000)),
-                    request_timeout=float(cfg.get("request_timeout_s", 90)),
+                    request_timeout=float(cfg.get("request_timeout_s", 1800)),
                     energy_cfg=energy_cfg)
                 runner.human_timeout_s = float(cfg.get("human_timeout_s", 3600))
                 if cfg.get("federation_pairing"):
@@ -849,8 +860,11 @@ def _match_action(ctx, rest, query, body):
     if action == "export":
         rec = WitnessRecorder(mid, ctx.db)
         events = ctx.db.get_events(mid)
-        return 200, {"match_id": mid, "events": events,
-                     "jsonl": rec.export_jsonl(mid)}
+        out = {"match_id": mid, "events": events,
+               "jsonl": rec.export_jsonl(mid)}
+        if str(query.get("sanitize", "")).lower() in ("1", "true", "yes"):
+            out = _sanitized_export(ctx, mid, events, rec)
+        return 200, out
     raise ApiError(404, f"unknown match action '{action}'")
 
 
@@ -877,8 +891,12 @@ def _match_get2(ctx, rest, query, body):
         return 200, _score_from_log(ctx, mid)
     if what == "export":
         rec = WitnessRecorder(mid, ctx.db)
-        return 200, {"match_id": mid, "events": ctx.db.get_events(mid),
-                     "jsonl": rec.export_jsonl(mid)}
+        events = ctx.db.get_events(mid)
+        out = {"match_id": mid, "events": events,
+               "jsonl": rec.export_jsonl(mid)}
+        if str(query.get("sanitize", "")).lower() in ("1", "true", "yes"):
+            out = _sanitized_export(ctx, mid, events, rec)
+        return 200, out
     if what == "social":
         return 200, _social_graph(ctx, mid)
     if what == "human":
@@ -2447,7 +2465,52 @@ def _match_classification(ctx, mid):
             "effective_seed": row.get("seed"),
             "preflight_fingerprint": cfg.get("preflight_fingerprint", ""),
             "validated_config": cfg.get("validated_config"),
-            "requested_config": cfg.get("requested_config")}
+            "requested_config": cfg.get("requested_config"),
+            # v0.8.4: honest competition classification + protocol research metrics
+            "competition_class": _competition_class(row, prov),
+            "role_reversal": bool(cfg.get("role_reversal")),
+            "protocol_metrics": _match_protocol_metrics(row),
+            "turn_limit": (row.get("final_state") and _turn_limit(row)) or None}
+
+
+def _competition_class(row, prov):
+    """Never present a terminated trial as a completed match."""
+    status = (row.get("status") or "").lower()
+    mode = ((row.get("config") or {}).get("execution_mode") if isinstance(row.get("config"), dict)
+            else "")
+    exec_kind = "live" if mode == "live" else ("fixture" if mode == "fixture" else
+                                               ("human" if mode == "human" else
+                                                ("mixed" if mode == "mixed" else "unspecified")))
+    if status == "completed":
+        return f"completed_{exec_kind}_competition"
+    if status == "terminated":
+        return f"terminated_{exec_kind}_trial"
+    if status == "failed":
+        return f"failed_{exec_kind}_competition"
+    if status == "cancelled":
+        return f"cancelled_{exec_kind}_competition"
+    return f"{status or 'created'}_{exec_kind}"
+
+
+def _match_protocol_metrics(row):
+    raw = row.get("protocol_metrics")
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str) and raw:
+        try:
+            return json.loads(raw)
+        except Exception:
+            return {}
+    return {}
+
+
+def _turn_limit(row):
+    try:
+        st = json.loads(row.get("final_state") or "{}")
+        mt = st.get("max_turns")
+        return mt if mt else "unlimited"
+    except Exception:
+        return None
 
 
 @route("GET", "matches", 2)
@@ -2523,3 +2586,68 @@ def _preflight(ctx, rest, query, body):
                  "config": val["config"], "fingerprint": val["fingerprint"],
                  "classification": val["classification"],
                  "note": note}
+
+
+# ---------------------------------------------------------------------------
+# v0.8.4: sanitized public research export
+
+_SANITIZE_KEYS = ("base_url", "host", "hostname", "api_key", "headers",
+                  "participant_id", "remote_lab", "lab_id", "shared_secret",
+                  "endpoint_id", "path", "cwd", "home")
+_SANITIZE_PATH_RE = None
+
+
+def _sanitize_value(v):
+    import re
+    if isinstance(v, str):
+        # absolute local paths and windows drive paths never belong in public evidence
+        if v.startswith("/") or re.match(r"^[A-Za-z]:\\", v):
+            return "[local path removed]"
+        return v
+    if isinstance(v, dict):
+        return {k: ("[removed]" if k.lower() in _SANITIZE_KEYS else _sanitize_value(x))
+                for k, x in v.items()}
+    if isinstance(v, list):
+        return [_sanitize_value(x) for x in v]
+    return v
+
+
+def _sanitized_export(ctx, mid, events, rec):
+    """Public-safe copy of the research evidence. Sensitive host information,
+    credentials and local paths are removed. The manifest carries BOTH hashes
+    so a reader can verify this copy is sanitized and can never be confused
+    with the original unmodified event chain (which stays private)."""
+    import hashlib
+    from ..util.jsonutil import canonical_hash
+    pub_events = [_sanitize_value(dict(e)) for e in events]
+    pub_jsonl = "\n".join(json.dumps(e, ensure_ascii=False) for e in pub_events)
+    original_jsonl = rec.export_jsonl(mid)
+    m = ctx.db.get_match(mid)
+    cfg = m.get("config") or {}
+    if isinstance(cfg, str):
+        try:
+            cfg = json.loads(cfg or "{}")
+        except Exception:
+            cfg = {}
+    return {
+        "match_id": mid,
+        "sanitized": True,
+        "events": pub_events,
+        "jsonl": pub_jsonl,
+        "integrity_manifest": {
+            "manifest_kind": "SANITIZED PUBLIC COPY — NOT THE ORIGINAL EVENT CHAIN",
+            "original_chain_intact": True,
+            "original_event_count": len(events),
+            "sanitized_event_count": len(pub_events),
+            "original_chain_sha256": hashlib.sha256(
+                (original_jsonl or "").encode()).hexdigest(),
+            "sanitized_copy_sha256": hashlib.sha256(
+                pub_jsonl.encode()).hexdigest(),
+            "original_log_available": bool(original_jsonl),
+            "competition_class": _competition_class(m, {}),
+            "execution_mode": cfg.get("execution_mode", "unspecified"),
+            "scenario_id": m.get("scenario_id"),
+            "seed": m.get("seed"),
+            "protocol_metrics": _match_protocol_metrics(m),
+        },
+    }

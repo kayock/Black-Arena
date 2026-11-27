@@ -114,7 +114,22 @@ async function healthLoop() {
   setTimeout(healthLoop, 6000);
 }
 
+// v0.8.4: version reporting reads the RUNNING application version from the
+// server (/api/meta) — never a hardcoded label that browser caching can stale.
+async function versionLoop() {
+  try {
+    const meta = await api.get("/api/meta");
+    const node = document.getElementById("nav-version");
+    if (node && meta.version) {
+      node.textContent = `v${meta.version} · ${meta.app_name || "Black Arena"}`;
+      document.title = `Black Arena v${meta.version}`;
+    }
+  } catch (e) { /* transient — retry on next heartbeat */ }
+  setTimeout(versionLoop, 15000);
+}
+
 drawBrand();
 healthLoop();
+versionLoop();
 window.addEventListener("hashchange", navigate);
 navigate();

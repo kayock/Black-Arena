@@ -25,10 +25,10 @@ open_page setup
 agent-browser eval "localStorage.removeItem('black_arena_setup_v1')" >/dev/null 2>&1
 agent-browser reload >/dev/null 2>&1; agent-browser wait --load networkidle >/dev/null 2>&1; agent-browser wait 800 >/dev/null 2>&1
 agent-browser eval "(() => { const ms=document.getElementById('su-mode'); ms.value=''; ms.dispatchEvent(new Event('change',{bubbles:true})); const ps=document.getElementById('su-purple-ep'); ps.value=[...ps.options].find(function(o){return o.textContent.indexOf('E2E purple')>=0;}).value; const os=document.getElementById('su-orange-ep'); os.value=[...os.options].find(function(o){return o.textContent.indexOf('E2E orange')>=0;}).value; document.getElementById('su-purple-model').value='fixture-purple-7b'; document.getElementById('su-orange-model').value='fixture-orange-3b'; document.getElementById('su-purple-role').value='agt_pip_hunter'; document.getElementById('su-orange-role').value='agt_brass_guardian'; document.getElementById('su-scenario').value='sandbox_blank'; document.getElementById('su-seed').value='47'; const em=document.getElementById('su-execution-mode'); em.value='fixture'; em.dispatchEvent(new Event('change',{bubbles:true})); return 'configured'; })()" >/dev/null 2>&1
-agent-browser find text "run preflight validation" click >/dev/null 2>&1; agent-browser wait 1200 >/dev/null 2>&1
+cb=$(click_button "run preflight validation") >/dev/null 2>&1; agent-browser wait 1200 >/dev/null 2>&1
 txt=$(agent-browser eval "document.getElementById('su-preflight').textContent" 2>/dev/null | tr -d '"')
 assert_contains "preflight READY (validated config bound)" "$txt" "validated configuration bound"
-agent-browser find text "start competition" click >/dev/null 2>&1; agent-browser wait 800 >/dev/null 2>&1
+cb=$(click_button "start competition") >/dev/null 2>&1; agent-browser wait 800 >/dev/null 2>&1
 agent-browser eval "[...document.querySelectorAll('#modal-dock button')].find(function(b){return b.textContent.indexOf('start — confirmed')>=0;}).click()" >/dev/null 2>&1
 agent-browser wait 3000 >/dev/null 2>&1
 url=$(agent-browser get url 2>/dev/null)

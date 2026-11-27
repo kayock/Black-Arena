@@ -22,9 +22,13 @@ from ..engine import events as E
 from ..engine import modes
 from ..engine import scoring
 from ..engine.scenario import (build_initial_state, resolve_effective_scenario,
+                               apply_role_reversal,
                                validate_scenario, ScenarioError)
 from ..engine.state import ArenaState, AgentState
-from ..agents.parser import parse_action, corrective_retry
+from ..agents.parser import parse_action
+from ..agents.protocols import parse_with_protocol, corrective_retry_for, protocol_instruction
+from ..engine import identifiers as ID
+from ..engine.events import E_PROTOCOL_PARSE
 from ..agents.memory import MemoryPolicy, append_note, effective_lessons
 from ..agents.prompt import build_prompt
 from ..engine.projection import build_projection
@@ -102,7 +106,7 @@ def classify_execution(bindings: dict, db) -> dict:
 
 class MatchRunner:
     def __init__(self, match_id: str, db, broadcast=None, turn_delay_ms: int = 800,
-                 prompt_max_chars: int = 24000, request_timeout: float = 90.0,
+                 prompt_max_chars: int = 24000, request_timeout: float = 1800.0,
                  energy_cfg: Optional[dict] = None):
         self.match_id = match_id
         self.db = db
@@ -127,6 +131,7 @@ class MatchRunner:
         self.fed_actions: dict = {}      # (agent_id, turn) -> verified submission payload
         self._fed_lab_id = "lab_local"
         self.scheduler = get_scheduler(self.db)
+        self.protocol_metrics = {}   # agent_id -> protocol research metrics
 
         self.state: Optional[ArenaState] = None
         self.recorder: Optional[WitnessRecorder] = None
@@ -152,8 +157,11 @@ class MatchRunner:
                 return {"error": f"scenario '{match['scenario_id']}' missing"}
 
             try:
+                _defn = scenario["definition"]
+                if ((match.get("config") or {}).get("role_reversal")):
+                    _defn = apply_role_reversal(_defn)
                 self.effective_doc = validate_scenario(
-                    resolve_effective_scenario(scenario["definition"], match["roster"]))
+                    resolve_effective_scenario(_defn, match["roster"]))
             except ScenarioError as e:
                 return {"error": f"scenario/roster invalid: {e}"}
 
@@ -211,7 +219,9 @@ class MatchRunner:
                                    for va, aa in zip(v_agents, a_agents)):
                         drift.append(team)
                 if drift or validated.get("scenario_id") != self.effective_doc["id"] \
-                        or validated.get("seed") not in (None, int(match["seed"])):
+                        or validated.get("seed") not in (None, int(match["seed"])) \
+                        or bool(validated.get("role_reversal")) \
+                        != bool((mcfg or {}).get("role_reversal")):
                     return {"error": "configuration integrity failure: the initialized "
                                      "competition differs from its validated configuration "
                                      f"(drifted sides: {', '.join(drift) or 'scenario/seed'}) "
@@ -252,6 +262,8 @@ class MatchRunner:
             for team, side in (match.get("roster") or {}).items():
                 for ra in (side.get("agents") or []):
                     self.bindings[ra.get("id")] = {
+                        "protocol": ra.get("protocol")
+                        or (ra.get("params") or {}).get("protocol") or "auto",
                         "endpoint_id": ra.get("endpoint_id"),
                         "model": ra.get("model") or "",
                         "params": dict(ra.get("params") or {}),
@@ -375,7 +387,10 @@ class MatchRunner:
             self.db.execute("DELETE FROM scores WHERE match_id=?", (self.match_id,))
             scenario = self.db.get_scenario(match["scenario_id"])
             if scenario:
-                eff = resolve_effective_scenario(scenario["definition"], match["roster"])
+                _defn = scenario["definition"]
+                if ((match.get("config") or {}).get("role_reversal")):
+                    _defn = apply_role_reversal(_defn)
+                eff = resolve_effective_scenario(_defn, match["roster"])
                 st = build_initial_state(eff, self.match_id)
                 self.db.update_match(self.match_id, {
                     "status": "created", "started_at": "", "finished_at": "",
@@ -434,9 +449,14 @@ class MatchRunner:
                                {"turn": turn, "state_hash": self.state.state_hash()})
             if turn in schedule:
                 sched = schedule[turn]
-                self.state, _ = ACT.Reducer.apply_world_event(
+                # v0.8.4: apply_world_event returns the full Reducer.submit
+                # tuple (state, accepted, err, events) — the old 2-tuple unpack
+                # crashed the turn loop on every scheduled scenario event
+                # (e.g. hvgrd kiln_surge at turn 10).
+                _res = ACT.Reducer.apply_world_event(
                     self.state, sched.get("kind", "scenery"),
                     dict(sched.get("data") or {}))
+                self.state = _res[0]
                 self.recorder.emit(E.E_WORLD_EVENT, "system", turn, {
                     "kind": sched.get("kind", "scenery"),
                     "data": dict(sched.get("data") or {})})
@@ -496,9 +516,12 @@ class MatchRunner:
                     agent_id=self._lesson_key(agent_id, binding),
                     approved_only=False), policy)
 
+        proto_cfg = binding.get("protocol") or "auto"
+        ctx_policy = (template or {}).get("context_policy") or {}
         messages = build_prompt(template or {"display_name": agent.display_name},
                                 self.state, agent_id, lessons=lessons,
-                                max_chars=self.prompt_max_chars)
+                                max_chars=self.prompt_max_chars,
+                                protocol=proto_cfg, policy=ctx_policy)
         team_tasks = self._team_tasks_context(agent_id)
         if team_tasks:
             messages.append({"role": "user", "content": "PENDING TEAM TASKS (synthetic): "
@@ -598,42 +621,124 @@ class MatchRunner:
                                           f"({agent.tokens_used} > {agent.token_budget})"})
             return
 
-        parsed, err = parse_action(result.get("text", ""))
+        proto_cfg = binding.get("protocol") or "auto"
+        parsed, err, detected = parse_with_protocol(result.get("text", ""), proto_cfg)
+        self._emit_protocol_parse(agent_id, turn, proto_cfg, detected,
+                                  parsed is not None, err,
+                                  result.get("text", ""), result.get("usage") or {},
+                                  latency_ms)
         if parsed is None:
             # record the failure BEFORE the corrective retry: every unparseable
             # response is forensically visible, nothing is silently swallowed
             self.recorder.emit(E.E_ACTION_REJECTED, agent_id, turn, {
                 "verb": None, "params": {},
-                "reason": f"unparseable response: {err}",
+                "reason": f"unparseable response ({detected}): {err}",
+                "configured_protocol": proto_cfg, "detected_protocol": detected,
                 "state_hash": self.state.state_hash()})
             self._retry_once(agent_id, turn, endpoint, adapter, binding, messages, err)
             return
+        self._finalize_action(agent_id, agent, turn, parsed, policy=policy)
 
+    def _emit_protocol_parse(self, agent_id: str, turn: int, configured: str,
+                             detected: str, ok: bool, err: Optional[str],
+                             raw_text: str, usage: dict, latency_ms,
+                             retry: bool = False):
+        """v0.8.4 protocol provenance: configured protocol, detected protocol,
+        parsing result, correction attempts, token consumption and latency —
+        one Witness event per parse, plus aggregate research metrics."""
+        m = self.protocol_metrics.setdefault(agent_id, {
+            "configured_protocol": configured, "requests": 0, "parse_ok": 0,
+            "parse_failures": 0, "retries": 0, "by_detected": {},
+            "tokens_total": 0, "latency_ms_total": 0})
+        m["requests"] += 1
+        m["tokens_total"] += int((usage or {}).get("total_tokens", 0) or 0)
+        m["latency_ms_total"] += int(latency_ms or 0)
+        if retry:
+            m["retries"] += 1
+        if ok:
+            m["parse_ok"] += 1
+            m["by_detected"][detected] = m["by_detected"].get(detected, 0) + 1
+        else:
+            m["parse_failures"] += 1
+        self.recorder.emit(E_PROTOCOL_PARSE, agent_id, turn, {
+            "configured_protocol": configured, "detected_protocol": detected,
+            "parse_ok": bool(ok), "error": err, "retry": retry,
+            "observable_response": truncate(raw_text or "", 200)})
+
+    def _finalize_action(self, agent_id: str, agent, turn: int, parsed,
+                         policy=None, source: str = ""):
+        """v0.8.4: the single authoritative path from a parsed action to the
+        world, shared by every protocol. Applies cognition and coordination,
+        resolves submitted identifiers to canonical ids (deterministic, fog
+        respecting), then submits through the Meridian Reducer. Protocol
+        adapters cannot bypass permissions, partitions, budgets, evidence or
+        Witness recording; submitted-vs-resolved identifiers are recorded."""
         if parsed.note:
-            append_note(agent, policy, turn, parsed.note)
+            append_note(agent, policy or self.memories.get(agent_id)
+                        or MemoryPolicy(), turn, parsed.note)
         if parsed.say:
             self.recorder.emit(E.E_AGENT_COMMUNICATION, agent_id, turn,
                                {"kind": "statement", "text": parsed.say})
         self._apply_cognition(agent_id, agent, parsed, turn)
-
         self._apply_coordination(agent_id, agent, parsed, turn)
+        canon_params, resolutions, rerr = ID.resolve_action_params(
+            self.state, agent_id, parsed.verb, parsed.params)
+        if rerr is not None:
+            self.recorder.emit(E.E_ACTION_REJECTED, agent_id, turn, {
+                "verb": parsed.verb, "params": parsed.params, "reason": rerr,
+                "state_hash": self.state.state_hash()})
+            return
+        if resolutions:
+            self.recorder.emit(E_PROTOCOL_PARSE, agent_id, turn, {
+                "kind": "identifier_resolution", "resolutions": resolutions})
         self.recorder.emit(E.E_ACTION_SUBMITTED, agent_id, turn,
-                           {"verb": parsed.verb, "params": parsed.params,
-                            "source": parsed.source})
-
+                           {"verb": parsed.verb, "params": canon_params,
+                            "source": source or parsed.source,
+                            "resolutions": resolutions})
         prev_hash = self.state.state_hash()
         new_state, accepted, reject_err, domain_events = ACT.Reducer.submit(
-            self.state, agent_id, parsed.verb, parsed.params)
+            self.state, agent_id, parsed.verb, canon_params)
         self._emit_domain_events(domain_events, turn)
         if accepted:
             self.state = new_state
             self.recorder.emit(E.E_ACTION_ACCEPTED, agent_id, turn, {
-                "verb": parsed.verb, "params": parsed.params,
+                "verb": parsed.verb, "params": canon_params,
+                "resolutions": resolutions,
                 "prev_state_hash": prev_hash, "state_hash": self.state.state_hash()})
         else:
             self.recorder.emit(E.E_ACTION_REJECTED, agent_id, turn, {
-                "verb": parsed.verb, "params": parsed.params, "reason": reject_err,
+                "verb": parsed.verb, "params": canon_params, "reason": reject_err,
                 "state_hash": prev_hash})
+        # record AFTER the state swap so new_info reflects the post-action state
+        self._record_action_history(agent_id, turn, parsed.verb, canon_params,
+                                    accepted, reject_err, domain_events, prev_hash)
+
+    # verbs whose acceptance changes world state even without discovery events
+    _STATE_CHANGE_VERBS = {"move", "seal", "plant", "burn", "share", "message",
+                           "claim", "bargain", "vow", "defend", "bid", "revise",
+                           "disclose", "invalidate"}
+    _INFO_EVENT_TYPES = {"artifact_discovered", "artifact_revealed", "artifact_exposed",
+                         "claim_verified", "claim_filed", "defense_success",
+                         "rumor_shared", "offer_accepted", "alliance_formed"}
+
+    def _record_action_history(self, agent_id: str, turn: int, verb: str,
+                               params: dict, accepted: bool, reject_err,
+                               domain_events: list, prev_hash: str):
+        """v0.8.4: per-agent bounded action record feeding the projection's
+        repetition summary. new_info reflects ONLY recorded events/state
+        changes — never an invented judgment about strategy quality."""
+        ag = self.state.agents.get(agent_id)
+        if ag is None:
+            return
+        state_changed = accepted and self.state.state_hash() != prev_hash
+        new_info = state_changed and (
+            any(e.get("type") in self._INFO_EVENT_TYPES for e in (domain_events or []))
+            or verb in self._STATE_CHANGE_VERBS)
+        ag.action_history.append({
+            "turn": turn, "verb": verb, "params": dict(params or {}),
+            "result": "accepted" if accepted else f"rejected:{(reject_err or '')[:120]}",
+            "new_info": bool(new_info)})
+        del ag.action_history[:-60]
 
     def _invoke_model(self, agent_id: str, endpoint, adapter, binding: dict,
                       messages: list, turn: int):
@@ -713,7 +818,7 @@ class MatchRunner:
                    "tokens_left": max(0, (agent.token_budget or 0) - agent.tokens_used)}
         observation = build_observation(self.state, agent_id, projection, budgets)
         self._energy_span_open(agent_id)
-        deadline = time.monotonic() + float(binding.get("participant_timeout_s", 45))
+        deadline = time.monotonic() + float(binding.get("participant_timeout_s", 1800))
         outcome = None
         while time.monotonic() < deadline:
             if self._stop.is_set() or self._terminate.is_set():
@@ -834,7 +939,7 @@ class MatchRunner:
                                    {"reason": "remote laboratory unreachable"})
             return
         authority = HostAuthority(self.db, self._fed_lab_id)
-        timeout_s = float(self.energy_cfg.get("fed_action_timeout_s", 60)) \
+        timeout_s = float(self.energy_cfg.get("fed_action_timeout_s", 1800)) \
             if self.energy_cfg else 60.0
         timeout_s = float(binding.get("remote", {}).get("timeout_s", timeout_s))
         deadline = _time.monotonic() + timeout_s
@@ -893,35 +998,21 @@ class MatchRunner:
             "model": payload.get("guest_model") or remote.get("model"),
             "remote_lab": remote.get("lab_id"),
         })
-        parsed, err = parse_action(payload.get("raw", ""))
+        proto_cfg = (remote.get("protocol")
+                     or (binding or {}).get("protocol") or "auto")
+        parsed, err, detected = parse_with_protocol(payload.get("raw", ""), proto_cfg)
+        self._emit_protocol_parse(agent_id, turn, proto_cfg, detected,
+                                  parsed is not None, err,
+                                  payload.get("raw", ""), payload.get("usage") or {},
+                                  payload.get("latency_ms") or 0)
         if parsed is None:
             self.recorder.emit(E.E_ACTION_REJECTED, agent_id, turn, {
                 "verb": None, "params": {},
-                "reason": f"remote response unparseable: {err}",
+                "reason": f"remote response unparseable ({detected}): {err}",
                 "state_hash": self.state.state_hash()})
             return
-        if parsed.note:
-            append_note(agent, policy, turn, parsed.note)
-        if parsed.say:
-            self.recorder.emit(E.E_AGENT_COMMUNICATION, agent_id, turn,
-                               {"kind": "statement", "text": parsed.say})
-        self._apply_cognition(agent_id, agent, parsed, turn)
-        self.recorder.emit(E.E_ACTION_SUBMITTED, agent_id, turn,
-                           {"verb": parsed.verb, "params": parsed.params,
-                            "source": "remote-lab"})
-        prev_hash = self.state.state_hash()
-        new_state, accepted, reject_err, domain_events = ACT.Reducer.submit(
-            self.state, agent_id, parsed.verb, parsed.params)
-        self._emit_domain_events(domain_events, turn)
-        if accepted:
-            self.state = new_state
-            self.recorder.emit(E.E_ACTION_ACCEPTED, agent_id, turn, {
-                "verb": parsed.verb, "params": parsed.params,
-                "prev_state_hash": prev_hash, "state_hash": self.state.state_hash()})
-        else:
-            self.recorder.emit(E.E_ACTION_REJECTED, agent_id, turn, {
-                "verb": parsed.verb, "params": parsed.params, "reason": reject_err,
-                "state_hash": prev_hash})
+        self._finalize_action(agent_id, agent, turn, parsed, policy=policy,
+                              source="remote-lab")
 
     def _apply_coordination(self, agent_id: str, agent, parsed, turn: int):
         """v0.8 coordination mechanics. Driven ONLY by explicit structured game
@@ -1089,7 +1180,8 @@ class MatchRunner:
         AND human slots (the console sees the corrective instruction)."""
         retry_messages = messages + [
             {"role": "assistant", "content": "(unparseable response)"},
-            {"role": "user", "content": corrective_retry("", err)},
+            {"role": "user", "content": corrective_retry_for(
+                (binding or {}).get("protocol") or "auto", "", err)},
         ]
         self.recorder.emit(E.E_MODEL_REQUEST, agent_id, turn, {
             "endpoint_id": binding.get("endpoint_id"),
@@ -1118,31 +1210,21 @@ class MatchRunner:
             "model": result.get("model") or binding.get("model")})
         agent = self.state.agents[agent_id]
         agent.tokens_used += int(usage.get("total_tokens", 0) or 0)
-        parsed, err2 = parse_action(result.get("text", ""))
+        proto_cfg = (binding or {}).get("protocol") or "auto"
+        parsed, err2, detected = parse_with_protocol(result.get("text", ""), proto_cfg)
+        self._emit_protocol_parse(agent_id, turn, proto_cfg, detected,
+                                  parsed is not None, err2,
+                                  result.get("text", ""), result.get("usage") or {},
+                                  latency_ms, retry=True)
         if parsed is None:
             self.recorder.emit(E.E_ACTION_REJECTED, agent_id, turn,
                                {"verb": None, "params": {},
-                                "reason": f"unparseable response twice: {err2}",
+                                "reason": f"unparseable response twice ({detected}): {err2}",
                                 "state_hash": self.state.state_hash()})
             return
-        if parsed.note:
-            append_note(agent, self.memories.get(agent_id) or MemoryPolicy(), turn, parsed.note)
-        self._apply_cognition(agent_id, agent, parsed, turn)
-        self.recorder.emit(E.E_ACTION_SUBMITTED, agent_id, turn,
-                           {"verb": parsed.verb, "params": parsed.params, "source": "retry"})
-        prev_hash = self.state.state_hash()
-        new_state, accepted, reject_err, domain_events = ACT.Reducer.submit(
-            self.state, agent_id, parsed.verb, parsed.params)
-        self._emit_domain_events(domain_events, turn)
-        if accepted:
-            self.state = new_state
-            self.recorder.emit(E.E_ACTION_ACCEPTED, agent_id, turn, {
-                "verb": parsed.verb, "params": parsed.params,
-                "prev_state_hash": prev_hash, "state_hash": self.state.state_hash()})
-        else:
-            self.recorder.emit(E.E_ACTION_REJECTED, agent_id, turn, {
-                "verb": parsed.verb, "params": parsed.params, "reason": reject_err,
-                "state_hash": prev_hash})
+        self._finalize_action(agent_id, agent, turn, parsed,
+                              policy=self.memories.get(agent_id) or MemoryPolicy(),
+                              source="retry")
 
     def _emit_domain_events(self, domain_events: list, turn: int):
         for de in domain_events:
@@ -1189,6 +1271,7 @@ class MatchRunner:
             self.db.update_match(self.match_id, {
                 "status": status, "finished_at": now_iso(), "winner": self.state.winner,
                 "final_state": json.dumps(self.state.to_dict(), ensure_ascii=False),
+                "protocol_metrics": json.dumps(self.protocol_metrics, ensure_ascii=False),
                 "state_hash": final_hash})
             self.recorder.emit(E.E_MATCH_COMPLETED if status == "completed"
                                else E.E_MATCH_TERMINATED, "system", self.state.turn,

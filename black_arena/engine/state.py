@@ -221,6 +221,11 @@ class AgentState:
     trust: float = 50.0                                    # reputation 0..100, event-driven
     comms_sent: int = 0
     cognition: dict = field(default_factory=dict)          # {mode, planning_frequency, plan_max_steps}
+    # --- v0.8.4: repetition feedback + context management ---
+    # bounded per-agent action record: {turn, verb, params, result, new_info}
+    # result: "accepted" | "rejected:<reason>"; new_info: domain events produced
+    # new perceivable information or world-state change this turn.
+    action_history: List[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -239,6 +244,7 @@ class AgentState:
             "beliefs": [dict(x) for x in self.beliefs],
             "trust": self.trust, "comms_sent": self.comms_sent,
             "cognition": dict(self.cognition),
+            "action_history": [dict(x) for x in self.action_history[-60:]],
         }
 
     @staticmethod
@@ -258,6 +264,7 @@ class AgentState:
             skills=dict(d.get("skills") or {}),
             plans=list(d.get("plans") or []),
             beliefs=list(d.get("beliefs") or []),
+            action_history=[dict(x) for x in (d.get("action_history") or [])[-60:]],
             trust=float(d.get("trust", 50.0)),
             comms_sent=int(d.get("comms_sent", 0)),
             cognition=dict(d.get("cognition") or {}),
@@ -414,9 +421,14 @@ class ArenaState:
 
     def state_hash(self) -> str:
         """Hash of the BOARD — instance id (match_id) excluded so that the same
-        seed always yields the same hash, across matches and labs."""
+        seed always yields the same hash, across matches and labs.
+        v0.8.4: agent action_history is derived bookkeeping (reconstructable
+        from the event log) and is excluded, keeping replay verification
+        byte-identical between live runs and replayed runs."""
         d = self.to_dict()
         d.pop("match_id", None)
+        for a in (d.get("agents") or {}).values():
+            a.pop("action_history", None)
         return canonical_hash(d)
 
 

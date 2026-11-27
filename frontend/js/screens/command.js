@@ -1,6 +1,11 @@
-// Command Center: left purple panel, center live arena, right orange panel,
-// bottom neutral observation. All activity shown here is driven by actual
-// Witness events — the interface never fabricates model activity.
+// Command Center (v0.8.4): dedicated match toolbar above the arena, resizable
+// faction/arena/witness panels with draggable dividers and saved layouts,
+// interactive arena navigation, working fullscreen, and lifecycle indicators
+// synchronized with authoritative Meridian state. All activity shown here is
+// driven by actual Witness events — the interface never fabricates model
+// activity, never labels a request as generating tokens unless streaming or
+// other telemetry establishes that, and never presents a terminated trial as
+// a completed match.
 
 import { api, connectSSE, onArenaEvent } from "../api.js";
 import { el, toast, fmtEvent, statusChip, mockChip, openModal, kvRows, reducedMotion, shortHash } from "../ui.js";
@@ -16,32 +21,82 @@ let arena = null;
 let unsub = null;
 let pollTimer = null;
 let fullscreen = false;
+let fullscreenRoot = null;
+let agentPhase = {};       // agent_id -> {state, since, model, latency_ms, usage}
+let inferenceTimers = [];   // elapsed-inference tickers
+
+const TERMINAL_STATES = new Set(["completed", "terminated", "failed", "cancelled"]);
+const STATUS_LABELS = {
+  created: "created",
+  ready: "ready",
+  running: "running",
+  waiting_inference: "waiting for inference",
+  paused: "paused",
+  completed: "completed",
+  terminated: "terminated",
+  failed: "failed",
+  cancelled: "cancelled",
+};
+
+// ---------------------------------------------------------------- layout persistence
+const LAYOUT_KEY = "ba_cc_layout_v84";
+const DEFAULT_LAYOUT = { left: 300, right: 300, bottom: 240, leftCollapsed: false, rightCollapsed: false };
+function loadLayout() {
+  try { return { ...DEFAULT_LAYOUT, ...(JSON.parse(localStorage.getItem(LAYOUT_KEY) || "{}")) }; }
+  catch (e) { return { ...DEFAULT_LAYOUT }; }
+}
+function saveLayout(l) {
+  try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(l)); } catch (_) {}
+}
 
 export function renderCommand(container) {
   matchId = sessionStorage.getItem("cc_match") || null;
+  agentPhase = {};
   container.innerHTML = "";
   container.classList.add("command-screen");
   container.style.padding = "0";
   container.style.overflow = "hidden";
 
-  const cc = el("div", { id: "cc" });
-  container.append(cc);
+  const layout = loadLayout();
+  const shell = el("div", { id: "cc-shell" });
+  container.append(shell);
 
-  const left = el("div", { class: "side", id: "cc-left" });
+  // ---------- match toolbar (dedicated row above the arena — nothing overlaps)
+  const toolbar = el("div", { id: "cc-toolbar" });
+  shell.append(toolbar);
+
+  // ---------- main area: purple | arena | orange with draggable dividers
+  const main = el("div", { id: "cc-main" });
+  shell.append(main);
+  const left = el("div", { class: "side panel purple", id: "cc-left" });
+  const divL = el("div", { class: "cc-divider v", id: "cc-div-left", title: "drag to resize — double-click to reset" });
   const center = el("div", { class: "center", id: "cc-center" });
-  const right = el("div", { class: "side", id: "cc-right" });
-  const bottom = el("div", { class: "bottom", id: "cc-bottom" });
-  cc.append(left, center, right, bottom);
+  const divR = el("div", { class: "cc-divider v", id: "cc-div-right", title: "drag to resize — double-click to reset" });
+  const right = el("div", { class: "side panel orange", id: "cc-right" });
+  main.append(left, divL, center, divR, right);
 
-  // ----- center: arena canvas + overlay controls
+  // ---------- bottom: witness | timeline | score with draggable divider
+  const divB = el("div", { class: "cc-divider h", id: "cc-div-bottom", title: "drag to resize — double-click to reset" });
+  shell.append(divB);
+  const bottom = el("div", { id: "cc-bottom" });
+  shell.append(bottom);
+
+  // ---------- center: arena canvas + minimap + view controls
   const canvas = el("canvas", { id: "arena-canvas" });
-  center.append(el("div", { id: "arena-wrap" }, canvas));
+  const minimap = el("canvas", { id: "arena-minimap", width: "170", height: "110", title: "minimap — click to jump" });
+  const stage = el("div", { id: "arena-stage" }, canvas, minimap);
+  center.append(stage);
   arena = new ArenaView(canvas);
+  arena.attachMinimap(minimap);
   arena.onClickNode = (hit) => {
     if (hit.kind === "agent") inspectAgent(hit.id);
+    else if (hit.kind === "artifact") centerOnArtifact(hit.id);
     else if (hit.kind === "location") inspectLocation(hit.id);
   };
-  const fogSelect = el("select", { id: "fog-select", title: "spectator perspective" },
+  arena.onCameraChange = () => { /* view controls reflect state if needed */ };
+
+  // ---------- view controls (inside stage, bottom-right — never over nodes)
+  const fogSelect = el("select", { id: "fog-select", class: "viewctl", title: "spectator perspective" },
     el("option", { value: "operator" }, "spectator: operator"),
     el("option", { value: "purple" }, "spectator: purple team"),
     el("option", { value: "orange" }, "spectator: orange team"),
@@ -52,7 +107,7 @@ export function renderCommand(container) {
     applyPerspective(fogSelect.value);
     arena.draw();
   });
-  const intensitySel = el("select", { id: "fx-intensity", title: "animation intensity", style: { background: "rgba(5,7,10,.85)" } },
+  const intensitySel = el("select", { id: "fx-intensity", class: "viewctl", title: "animation intensity" },
     el("option", { value: "0" }, "motion: off"),
     el("option", { value: "0.5" }, "motion: calm"),
     el("option", { value: "1", selected: true }, "motion: standard"),
@@ -63,66 +118,168 @@ export function renderCommand(container) {
     if (Number(intensitySel.value) === 0) document.body.classList.add("reduced-motion");
     else document.body.classList.remove("reduced-motion");
   });
-  const modeBadge = el("span", { id: "arena-mode" }, "no match loaded");
-  const turnBadge = el("span", { id: "turn-badge" }, "turn –");
-  center.append(el("div", { id: "arena-overlay" }, modeBadge, turnBadge, fogSelect, intensitySel));
   const savedIntensity = localStorage.getItem("ba_fx_intensity");
   if (savedIntensity !== null) { intensitySel.value = savedIntensity; arena.intensity = Number(savedIntensity); }
+
+  const lockBtn = el("button", { class: "btn small ghost-btn viewctl", title: "camera lock — freeze pan/zoom", onclick: () => {
+    arena.setCameraLocked(!arena.cameraLocked);
+    lockBtn.textContent = arena.cameraLocked ? "🔒 locked" : "🔓 lock";
+    lockBtn.classList.toggle("active", arena.cameraLocked);
+  } }, "🔓 lock");
+  const viewctl = el("div", { id: "view-controls" },
+    navBtn("＋", "zoom in", () => arena.zoomBy(1.25)),
+    navBtn("－", "zoom out", () => arena.zoomBy(1 / 1.25)),
+    navBtn("⤢", "fit all", () => arena.fitAll()),
+    navBtn("⟲", "reset view", () => arena.resetView()),
+    el("select", { id: "center-agent-sel", class: "viewctl", title: "center on selected agent",
+      onchange: (e) => { if (e.target.value) { arena.centerOnAgent(e.target.value); e.target.value = ""; } } },
+      el("option", { value: "" }, "center: agent…")),
+    el("select", { id: "center-artifact-sel", class: "viewctl", title: "center on selected artifact",
+      onchange: (e) => { if (e.target.value) { arena.centerOnArtifact(e.target.value); e.target.value = ""; } } },
+      el("option", { value: "" }, "center: artifact…")),
+    lockBtn,
+    // v0.8.4 fix: the exit-fullscreen control must live INSIDE the fullscreened
+    // stage — the toolbar exit button is outside it and unreachable in
+    // fullscreen (only Esc worked). Hidden in windowed mode via CSS.
+    el("button", { class: "btn small ghost-btn viewctl fs-exit", title: "exit fullscreen",
+      onclick: () => { if (document.fullscreenElement) document.exitFullscreen().catch(() => {}); } },
+      "⤡ exit"),
+    el("span", { class: "viewctl-hint mono", title: "drag = pan · wheel = zoom · double-click = fit" }, "drag · wheel"),
+    fogSelect, intensitySel);
+  stage.append(viewctl);
+
+  const modeBadge = el("span", { id: "arena-mode" }, "no match loaded");
+  const turnBadge = el("span", { id: "turn-badge" }, "turn –");
+  stage.append(el("div", { id: "arena-overlay" }, modeBadge, turnBadge));
+
   function applyPerspective(p) {
     // witness mode: board hidden, the feed IS the match
-    document.getElementById("arena-wrap").style.opacity = p === "witness" ? "0.06" : "1";
+    stage.style.opacity = p === "witness" ? "0.06" : "1";
     if (p === "purple" || p === "orange") {
-      // team perspective: fog through that team's first agent
       const agents = Object.entries(liveState?.agents || {});
       const member = agents.find(([, a]) => a.team === p);
       arena.fogAgent = member ? member[0] : "operator";
     }
   }
 
-  const btnStart = el("button", { class: "btn primary small", onclick: () => control("start") }, "▶ start");
-  const btnPause = el("button", { class: "btn small", onclick: () => control("pause") }, "⏸ pause");
-  const btnResume = el("button", { class: "btn small", onclick: () => control("resume") }, "⏵ resume");
-  const btnTerm = el("button", { class: "btn danger small", onclick: () => control("terminate") }, "■ terminate");
-  const btnReset = el("button", { class: "btn small", onclick: () => control("reset") }, "⟲ reset");
-  const btnFull = el("button", { class: "btn ghost-btn small", onclick: toggleFullscreen, title: "fullscreen arena" }, "⛶");
-  center.append(el("div", { class: "cc-controls" }, btnStart, btnPause, btnResume, btnTerm, btnReset, btnFull));
+  // ---------- toolbar contents
+  const sel = matchSelect();
+  const statusChipEl = el("span", { id: "cc-status-chip", class: "chip" }, "no match");
+  const turnLimitEl = el("span", { id: "cc-turnlimit", class: "mono muted" }, "");
+  const btnStart = el("button", { class: "btn primary small", id: "tb-start", onclick: () => control("start") }, "▶ start");
+  const btnPause = el("button", { class: "btn small", id: "tb-pause", onclick: () => control("pause") }, "⏸ pause");
+  const btnResume = el("button", { class: "btn small", id: "tb-resume", onclick: () => control("resume") }, "⏵ resume");
+  const btnTerm = el("button", { class: "btn danger small", id: "tb-term", onclick: () => control("terminate") }, "■ terminate");
+  const btnReset = el("button", { class: "btn small", id: "tb-reset", onclick: () => control("reset") }, "⟲ reset");
+  const btnFull = el("button", { class: "btn ghost-btn small", id: "tb-full", onclick: toggleFullscreen, title: "fullscreen arena" }, "⛶ fullscreen");
+  const btnL = el("button", { class: "btn ghost-btn small", id: "tb-collapse-left", title: "collapse/expand purple panel",
+    onclick: () => setCollapsed("left", !layout.leftCollapsed) }, "◀");
+  const btnR = el("button", { class: "btn ghost-btn small", id: "tb-collapse-right", title: "collapse/expand orange panel",
+    onclick: () => setCollapsed("right", !layout.rightCollapsed) }, "▶");
+  toolbar.append(
+    el("span", { class: "mono muted tb-label" }, "MATCH"), sel,
+    el("span", { class: "tb-sep" }), statusChipEl, turnLimitEl,
+    el("span", { class: "tb-sep" }),
+    btnStart, btnPause, btnResume, btnTerm, btnReset,
+    el("span", { class: "tb-spacer" }),
+    btnL, btnR, btnFull);
 
-  // ----- sides + bottom skeletons
+  // ---------- sides + bottom
   buildSide(left, "purple");
   buildSide(right, "orange");
   buildBottom(bottom);
 
-  // ----- match picker bar
-  const pickBar = el("div", {
-    style: { display: "flex", gap: "8px", alignItems: "center", padding: "8px 10px", borderBottom: "1px solid var(--border-idle)", background: "var(--bg-panel)" },
-  },
-    el("span", { class: "mono muted", style: { fontSize: "11px" } }, "MATCH"),
-    matchSelect());
-  container.prepend(pickBar);
+  // ---------- resizable dividers
+  wireDivider(divL, (dx) => {
+    layout.left = clamp(layout.left + dx, 200, Math.min(560, window.innerWidth * 0.4));
+    applyLayout();
+  }, () => { layout.left = DEFAULT_LAYOUT.left; applyLayout(); });
+  wireDivider(divR, (dx) => {
+    layout.right = clamp(layout.right - dx, 200, Math.min(560, window.innerWidth * 0.4));
+    applyLayout();
+  }, () => { layout.right = DEFAULT_LAYOUT.right; applyLayout(); });
+  wireDivider(divB, (dy) => {
+    layout.bottom = clamp(layout.bottom - dy, 120, Math.max(480, window.innerHeight * 0.6));
+    applyLayout();
+  }, () => { layout.bottom = DEFAULT_LAYOUT.bottom; applyLayout(); });
+  function applyLayout() {
+    left.style.width = layout.leftCollapsed ? "0px" : layout.left + "px";
+    right.style.width = layout.rightCollapsed ? "0px" : layout.right + "px";
+    left.style.display = layout.leftCollapsed ? "none" : "";
+    right.style.display = layout.rightCollapsed ? "none" : "";
+    divL.style.display = layout.leftCollapsed ? "none" : "";
+    divR.style.display = layout.rightCollapsed ? "none" : "";
+    bottom.style.height = layout.bottom + "px";
+    btnL.textContent = layout.leftCollapsed ? "▶" : "◀";
+    btnR.textContent = layout.rightCollapsed ? "◀" : "▶";
+    saveLayout(layout);
+    arena.draw();
+    renderTimeline();
+  }
+  function setCollapsed(side, v) {
+    layout[side + "Collapsed"] = v;
+    applyLayout();
+  }
+  window.__ccRestoreDefaultLayout = () => {
+    Object.assign(layout, { ...DEFAULT_LAYOUT });
+    applyLayout();
+    toast("default layout restored");
+  };
+  applyLayout();
+
+  // fullscreen exit handler (Esc / API change)
+  document.addEventListener("fullscreenchange", onFullscreenChange);
 
   // wiring
   unsub = onArenaEvent(onEvent);
   connectSSE(matchId);
 
   refresh().then(() => { arena.start(); });
-
   pollTimer = setInterval(async () => {
     if (matchId) await refreshScore();
   }, 5000);
+  // inference elapsed ticker (only while requests are in flight)
+  inferenceTimers.push(setInterval(updateInferenceLabels, 1000));
 
   return () => {
     if (unsub) unsub();
     clearInterval(pollTimer);
-    arena?.stop();
+    inferenceTimers.forEach(clearInterval);
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    document.removeEventListener("fullscreenchange", onFullscreenChange);
+    arena?.destroy();
     connectSSE(null);
   };
+
+  // ---------------------------------------------------------------- impl
+  function wireDivider(div, onDelta, onReset) {
+    div.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const startX = e.clientX, startY = e.clientY;
+      const move = (ev) => onDelta(ev.clientX - startX, ev.clientY - startY);
+      const up = () => {
+        window.removeEventListener("mousemove", move);
+        window.removeEventListener("mouseup", up);
+        document.body.style.cursor = "";
+      };
+      document.body.style.cursor = "col-resize";
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    });
+    div.addEventListener("dblclick", onReset);
+  }
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+  function navBtn(glyph, title, fn) {
+    return el("button", { class: "btn small ghost-btn viewctl", title, onclick: fn }, glyph);
+  }
 }
 
 function matchSelect() {
-  const sel = el("select", { style: { flex: "1", maxWidth: "420px" } }, el("option", { value: "" }, "— select match —"));
-  // v0.8.3 (Defect D): authoritative status sync — the option labels are
-  // rebuilt from the API whenever a match lifecycle event arrives, so a
-  // completed competition never keeps displaying "running".
+  const sel = el("select", { id: "cc-match-select", style: { maxWidth: "340px", minWidth: "180px" } },
+    el("option", { value: "" }, "— select match —"));
+  // v0.8.3 (Defect D) + v0.8.4: authoritative status sync — option labels are
+  // rebuilt from the API whenever a lifecycle event arrives, so a terminated
+  // competition never keeps displaying "running".
   async function refreshOptions() {
     try {
       const { matches } = await api.get("/api/matches");
@@ -130,7 +287,9 @@ function matchSelect() {
         if (opt.value) opt.remove();
       }
       for (const m of matches) {
-        sel.append(el("option", { value: m.id }, `${m.title} · ${m.status}${m.kind === "twinforge" ? " · TWINFORGE" : m.kind === "tournament" ? " · tournament" : ""}`));
+        const label = STATUS_LABELS[m.status] || m.status;
+        sel.append(el("option", { value: m.id },
+          `${m.title} · ${label}${m.kind === "twinforge" ? " · TWINFORGE" : m.kind === "tournament" ? " · tournament" : ""}`));
       }
       if (matchId) sel.value = matchId;
     } catch (_) { /* transient */ }
@@ -142,26 +301,32 @@ function matchSelect() {
     sessionStorage.setItem("cc_match", matchId || "");
     events = [];
     score = null;
+    agentPhase = {};
     connectSSE(matchId);
     refresh();
   });
   const newBtn = el("button", { class: "btn small primary", onclick: newMatchModal }, "+ new match");
-  return el("div", { style: { display: "flex", gap: "8px", flex: "1" } }, sel, newBtn);
+  return el("div", { style: { display: "flex", gap: "8px", flex: "0 1 auto", minWidth: "0" } }, sel, newBtn);
 }
 
 function buildSide(root, team) {
-  root.classList.add(team === "purple" ? "panel" : "panel", team);
   root.append(el("div", { class: "team-head" },
-    el("div", {}, el("div", { class: "mono", style: { letterSpacing: "1.5px", fontSize: "12px" } }, team.toUpperCase() + " TEAM"),
-      el("div", { class: "muted", style: { fontSize: "10px" } }, "waiting for match")),
+    el("div", {},
+      el("div", { class: "mono", style: { letterSpacing: "1.5px", fontSize: "12px" } }, team.toUpperCase() + " TEAM"),
+      el("div", { class: "muted", id: `team-state-${team}`, style: { fontSize: "10px" } }, "no match loaded")),
     el("div", { class: "team-score", id: `score-${team}` }, "0")));
   root.append(el("div", { class: "feed", id: `agents-${team}`, style: { flex: "1", overflowY: "auto" } }));
 }
 
 function buildBottom(root) {
-  const feedPanel = el("div", { class: "panel green-panel", style: { display: "flex", flexDirection: "column", minHeight: "0" } },
-    el("div", { class: "panel-title" }, "WITNESS FEED"),
-    el("div", { class: "feed", id: "witness-feed", style: { flex: "1" } }));
+  const feedPanel = el("div", { class: "panel green-panel", id: "witness-panel", style: { display: "flex", flexDirection: "column", minHeight: "0" } },
+    el("div", { class: "panel-title", style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
+      el("span", {}, "WITNESS FEED"),
+      el("span", { style: { display: "flex", gap: "6px" } },
+        el("button", { class: "btn small ghost-btn", title: "expand — full-width witness inspection", onclick: expandWitness }, "⤢ expand"),
+        el("button", { class: "btn small ghost-btn", title: "open the full Witness / Forensics screen", onclick: () => { location.hash = "#/witness"; } }, "forensics"))),
+    witnessControls(),
+    el("div", { class: "feed", id: "witness-feed", style: { flex: "1", minHeight: "0" } }));
   const timelinePanel = el("div", { class: "panel", style: { display: "flex", flexDirection: "column", minHeight: "0" } },
     el("div", { class: "panel-title" }, "COMPETITION TIMELINE"),
     el("div", { class: "timeline-wrap" }, el("canvas", { id: "timeline-canvas", height: "64" })),
@@ -169,13 +334,115 @@ function buildBottom(root) {
   const statsPanel = el("div", { class: "panel", style: { display: "flex", flexDirection: "column", minHeight: "0" } },
     el("div", { class: "panel-title" }, "SCORE & EVIDENCE"),
     el("div", { class: "feed", id: "score-feed", style: { flex: "1" } }));
-  root.append(el("div", { class: "bottom-grid" }, feedPanel, timelinePanel, statsPanel));
+  root.append(el("div", { class: "bottom-grid", id: "bottom-grid" }, feedPanel, timelinePanel, statsPanel));
+}
+
+// ------------------------------------------------------------ witness controls
+let witnessFilter = { text: "", team: "", type: "", result: "" };
+let witnessAutoScroll = true;
+let witnessPaused = false;
+let witnessBuffer = [];   // rows accumulated while paused
+
+function witnessControls() {
+  const search = el("input", { type: "search", placeholder: "search events…", class: "input witness-search",
+    oninput: (e) => { witnessFilter.text = e.target.value.toLowerCase(); renderFeed(); } });
+  const teamF = el("select", { class: "input witness-filter", onchange: (e) => { witnessFilter.team = e.target.value; renderFeed(); } },
+    el("option", { value: "" }, "all factions"),
+    el("option", { value: "purple" }, "purple"),
+    el("option", { value: "orange" }, "orange"),
+    el("option", { value: "system" }, "system"));
+  const typeF = el("select", { class: "input witness-filter", onchange: (e) => { witnessFilter.type = e.target.value; renderFeed(); } },
+    el("option", { value: "" }, "all types"),
+    el("option", { value: "actions" }, "actions"),
+    el("option", { value: "claims" }, "claims & evidence"),
+    el("option", { value: "artifacts" }, "artifacts"),
+    el("option", { value: "model" }, "model requests & responses"),
+    el("option", { value: "protocol" }, "protocol & parsing"),
+    el("option", { value: "errors" }, "errors"),
+    el("option", { value: "lifecycle" }, "match lifecycle"));
+  const resultF = el("select", { class: "input witness-filter", onchange: (e) => { witnessFilter.result = e.target.value; renderFeed(); } },
+    el("option", { value: "" }, "accepted + rejected"),
+    el("option", { value: "accepted" }, "accepted only"),
+    el("option", { value: "rejected" }, "rejected only"));
+  const auto = el("label", { class: "witness-auto mono", title: "follow new events" },
+    el("input", { type: "checkbox", checked: true, onchange: (e) => { witnessAutoScroll = e.target.checked; } }),
+    " follow");
+  const pauseBtn = el("button", { class: "btn small ghost-btn", title: "pause the VISUAL feed — the competition itself is never paused",
+    onclick: () => {
+      witnessPaused = !witnessPaused;
+      pauseBtn.textContent = witnessPaused ? "▶ resume feed" : "⏸ pause feed";
+      if (!witnessPaused && witnessBuffer.length) { witnessBuffer = []; renderFeed(); }
+    } }, "⏸ pause feed");
+  const copySel = el("button", { class: "btn small ghost-btn", title: "copy the events currently visible",
+    onclick: () => {
+      const rows = filteredEvents().slice(-80).map((e) => `#${e.seq} [${e.type}] ${fmtEvent(e)}`).join("\n");
+      navigator.clipboard?.writeText(rows).then(() => toast("visible events copied"), () => {});
+    } }, "copy visible");
+  const copyAll = el("button", { class: "btn small ghost-btn", title: "copy the complete event report",
+    onclick: async () => {
+      if (!matchId) return toast("select a match first", "warn");
+      try {
+        const { events: all } = await api.get(`/api/matches/${matchId}/events`);
+        const txt = all.map((e) => `#${e.seq} [${e.type}] (${e.actor} turn ${e.turn}) ${fmtEvent(e)}`).join("\n");
+        navigator.clipboard?.writeText(txt).then(() => toast(`complete report copied (${all.length} events)`), () => {});
+      } catch (e) { toast(e.message, "error"); }
+    } }, "copy report");
+  return el("div", { class: "witness-controls" }, search, teamF, typeF, resultF, auto, pauseBtn, copySel, copyAll);
+}
+
+function typeFamily(ev) {
+  const t = ev.type;
+  if (t === "action_accepted" || t === "action_submitted") return "actions";
+  if (t.startsWith("claim") || t === "objective_completed") return "claims";
+  if (t.startsWith("artifact") || t === "rumor_shared") return "artifacts";
+  if (t.startsWith("model_") || t === "prompt_built") return "model";
+  if (t === "protocol_parse") return "protocol";
+  if (t === "model_error" || t === "agent_suspended") return "errors";
+  if (t.startsWith("match_") || t === "turn_started") return "lifecycle";
+  return "other";
+}
+
+function filteredEvents() {
+  return events.filter((ev) => {
+    if (witnessFilter.team) {
+      const t = ev.actor === "system" ? "system" : (liveState?.agents?.[ev.actor]?.team || "system");
+      if (t !== witnessFilter.team) return false;
+    }
+    if (witnessFilter.type && typeFamily(ev) !== witnessFilter.type) return false;
+    if (witnessFilter.result === "accepted" && ev.type !== "action_accepted") return false;
+    if (witnessFilter.result === "rejected" && !(ev.type === "action_rejected" || ev.type === "model_error")) return false;
+    if (witnessFilter.text) {
+      const hay = `#${ev.seq} ${ev.type} ${ev.actor} ${fmtEvent(ev)}`.toLowerCase();
+      if (!hay.includes(witnessFilter.text)) return false;
+    }
+    return true;
+  });
+}
+
+function expandWitness() {
+  if (!matchId && !events.length) { toast("select a match first", "warn"); return; }
+  const list = el("div", { class: "feed", style: { maxHeight: "60vh", overflowY: "auto", border: "1px solid var(--border-idle)", padding: "6px", background: "var(--bg-deep)" } });
+  const big = filteredEvents().slice(-400);
+  for (const ev of big) {
+    list.append(el("div", { class: `feed-row ev-${ev.type}` },
+      el("span", { class: "t" }, `#${ev.seq} · turn ${ev.turn} · ${ev.actor}`),
+      el("span", { class: "m" }, fmtEvent(ev)),
+      el("div", { class: "muted mono", style: { fontSize: "10px", marginLeft: "8px" } },
+        JSON.stringify(ev.payload || {}).slice(0, 220))));
+  }
+  const stats = el("div", { class: "mono muted", style: { fontSize: "11px", marginTop: "6px" } },
+    `${big.length} events shown · seed ${match?.seed ?? "—"} · chain verified by Replay/Witness screens`);
+  openModal(`witness — full-width inspection (${match?.title || "no match"})`,
+    el("div", {}, witnessControls(), list, stats));
 }
 
 // ---------------------------------------------------------------- data flow
 async function refresh() {
   if (!matchId) {
-    document.getElementById("arena-mode").textContent = "no match loaded — select or create one";
+    const modeBadge = document.getElementById("arena-mode");
+    if (modeBadge) modeBadge.textContent = "no match loaded — select or create one";
+    updateStatusChip();
+    renderSides();
     return;
   }
   try {
@@ -197,11 +464,13 @@ async function refresh() {
     ]);
     events = evs;
     score = scoreRep.score;
+    rebuildAgentPhase(events);
     renderFeed();
     renderSides();
     renderTimeline();
     renderScorePanel();
     updateBadges();
+    updateCenterSelectors();
   } catch (e) {
     toast(`failed to load match: ${e.message}`, "error");
   }
@@ -221,6 +490,7 @@ async function refreshScore() {
 
 function updateFogOptions(state) {
   const sel = document.getElementById("fog-select");
+  if (!sel) return;
   const current = sel.value;
   sel.innerHTML = "";
   sel.append(el("option", { value: "operator" }, "operator view"));
@@ -230,13 +500,117 @@ function updateFogOptions(state) {
   if ([...sel.options].some((o) => o.value === current)) sel.value = current;
 }
 
+function updateCenterSelectors() {
+  const aSel = document.getElementById("center-agent-sel");
+  const artSel = document.getElementById("center-artifact-sel");
+  if (!aSel || !liveState) return;
+  const keep = (sel, firstLabel) => {
+    const cur = sel.value;
+    sel.innerHTML = "";
+    sel.append(el("option", { value: "" }, firstLabel));
+    return cur;
+  };
+  const aCur = keep(aSel, "center: agent…");
+  for (const [id, a] of Object.entries(liveState.agents || {})) {
+    aSel.append(el("option", { value: id }, `${a.display_name || id} (${a.team})`));
+  }
+  if ([...aSel.options].some((o) => o.value === aCur)) aSel.value = aCur;
+  const artCur = keep(artSel, "center: artifact…");
+  for (const [id, art] of Object.entries(liveState.artifacts || {})) {
+    if (!art.destroyed) artSel.append(el("option", { value: id }, art.label || id));
+  }
+  if ([...artSel.options].some((o) => o.value === artCur)) artSel.value = artCur;
+}
+
+// ------------------------------------------------------------ lifecycle
+function rebuildAgentPhase(evs) {
+  for (const ev of evs) notePhaseFromEvent(ev);
+}
+
+function notePhaseFromEvent(ev) {
+  const a = ev.actor;
+  if (!a || a === "system") return;
+  const p = ev.payload || {};
+  const t = ev.type;
+  if (t === "model_request") agentPhase[a] = { state: "inference", since: Date.now() - 0, model: p.model, latency_ms: null };
+  else if (t === "model_response") agentPhase[a] = { state: "responded", since: Date.now(), model: p.model, latency_ms: p.latency_ms, usage: p.usage };
+  else if (t === "model_error") agentPhase[a] = { state: "error", since: Date.now(), model: p.model };
+  else if (t === "action_accepted") agentPhase[a] = { state: "accepted", since: Date.now(), latency_ms: agentPhase[a]?.latency_ms };
+  else if (t === "action_rejected") agentPhase[a] = { state: "rejected", since: Date.now(), latency_ms: agentPhase[a]?.latency_ms };
+  else if (t === "agent_suspended") agentPhase[a] = { state: "unavailable", since: Date.now() };
+  else if (t === "turn_started" && agentPhase[a] && ["accepted", "rejected", "responded", "error"].includes(agentPhase[a].state)) {
+    agentPhase[a] = { state: "idle", since: Date.now() };
+  }
+}
+
+function agentStateLabel(a) {
+  const ph = agentPhase[a.id];
+  const isTerminal = TERMINAL_STATES.has(match?.status || "");
+  if (a.status === "suspended") return "unavailable";
+  if (a.status === "terminated") return "finished";
+  if (isTerminal) return a.status === "active" ? "finished" : a.status;
+  if (!ph || ph.state === "idle") return "idle";
+  if (ph.state === "inference") return "inference request in progress";
+  if (ph.state === "responded") return "response received";
+  if (ph.state === "accepted") return "action accepted";
+  if (ph.state === "rejected") return "action rejected";
+  if (ph.state === "error") return "inference error";
+  return ph.state;
+}
+
+function updateInferenceLabels() {
+  // elapsed inference request time — shown while a request is in flight;
+  // never claims token generation (no streaming telemetry assumption)
+  for (const [aid, ph] of Object.entries(agentPhase)) {
+    if (ph.state !== "inference") continue;
+    const node = document.querySelector(`[data-agent-phase="${aid}"]`);
+    if (!node) continue;
+    const elapsed = Math.max(0, Math.round((Date.now() - ph.since) / 1000));
+    node.textContent = `inference request in progress — ${Math.floor(elapsed / 60)}m ${elapsed % 60}s elapsed`;
+  }
+}
+
+function updateStatusChip() {
+  const chip = document.getElementById("cc-status-chip");
+  if (!chip) return;
+  const s = match?.status;
+  chip.textContent = s ? (STATUS_LABELS[s] || s) : "no match";
+  chip.className = "chip " + (s === "running" ? "green" : s === "completed" ? "green"
+    : TERMINAL_STATES.has(s || "") ? "red" : s === "paused" ? "" : "");
+  // start/resume vs pause/terminate enablement follows authoritative state
+  const set = (id, on) => { const b = document.getElementById(id); if (b) b.disabled = !on; };
+  const running = s === "running";
+  set("tb-start", s && !running && !TERMINAL_STATES.has(s));
+  set("tb-pause", running);
+  set("tb-resume", s === "paused");
+  set("tb-term", s === "running" || s === "paused" || s === "waiting_inference");
+  set("tb-reset", !!s && s !== "running");
+}
+
 function updateBadges() {
   const modeBadge = document.getElementById("arena-mode");
   const turnBadge = document.getElementById("turn-badge");
+  const turnLimitEl = document.getElementById("cc-turnlimit");
   if (match) {
     modeBadge.textContent = `${match.mode} · seed ${match.seed}` +
       (match.kind === "twinforge" ? " · TWIN FORGE RESAMPLE" : match.kind !== "live" ? ` · ${match.kind}` : "");
-    turnBadge.textContent = `turn ${liveState?.turn ?? "–"} / ${match.max_turns ?? "?"} · ${match.status}`;
+    // v0.8.4: the ACTUAL turn limit — explicit "Unlimited" when none applies
+    const mt = liveState?.max_turns ?? match.max_turns ?? null;
+    const limit = (mt && Number(mt) > 0) ? mt : "Unlimited";
+    turnBadge.textContent = `turn ${liveState?.turn ?? "–"} / ${limit} · ${STATUS_LABELS[match.status] || match.status}`;
+    if (turnLimitEl) turnLimitEl.textContent = `turn limit ${limit}`;
+  }
+  updateStatusChip();
+  for (const team of ["purple", "orange"]) {
+    const elx = document.getElementById(`team-state-${team}`);
+    if (!elx) continue;
+    const agents = Object.values(liveState?.agents || {}).filter((a) => a.team === team);
+    if (!match) { elx.textContent = "no match loaded"; continue; }
+    const st = STATUS_LABELS[match.status] || match.status;
+    // never claim "waiting for match" while agents are actively competing
+    elx.textContent = agents.length
+      ? `${agents.length} agent${agents.length > 1 ? "s" : ""} · ${st}`
+      : `no agents · ${st}`;
   }
 }
 
@@ -246,14 +620,17 @@ function onEvent(ev) {
   if (matchId && ev.match_id !== matchId) return;
   events.push(ev);
   arena?.handleEvent(ev);
-  appendFeedRow(ev);
+  notePhaseFromEvent(ev);
+  if (!witnessPaused) appendFeedRow(ev);
+  else if (witnessBuffer.length < 300) witnessBuffer.push(ev);
   if (ev.type === "score_updated") {
     renderScorePanel();
     if (ev.payload.kind === "team") bumpScore(ev.payload.subject, ev.payload.total);
   }
-  if (["action_accepted", "match_completed", "match_terminated", "match_paused", "match_resumed", "turn_started", "agent_suspended", "match_created", "match_started", "match_reset"].includes(ev.type)) {
+  if (["action_accepted", "action_rejected", "model_response", "model_error", "agent_suspended",
+    "match_completed", "match_terminated", "match_paused", "match_resumed", "turn_started",
+    "match_created", "match_started", "match_reset"].includes(ev.type)) {
     refreshLight();
-    // v0.8.3 (Defect D): lifecycle events also refresh the selector labels
     if (window.__ccMatchOptionsRefresh) window.__ccMatchOptionsRefresh();
   }
 }
@@ -275,25 +652,36 @@ function renderFeed() {
   const feed = document.getElementById("witness-feed");
   if (!feed) return;
   feed.innerHTML = "";
-  for (const ev of events.slice(-160)) appendFeedRow(ev, feed, false);
-  feed.scrollTop = feed.scrollHeight;
+  for (const ev of filteredEvents().slice(-160)) appendFeedRow(ev, feed, false);
+  if (witnessAutoScroll) feed.scrollTop = feed.scrollHeight;
 }
 
 function appendFeedRow(ev, feedEl, doScroll = true) {
   const feed = feedEl || document.getElementById("witness-feed");
   if (!feed) return;
-  const team = liveState?.agents?.[ev.actor]?.team;
-  const row = el("div", { class: `feed-row ev-${ev.type} ${team ? "ev-" + team : ""}` },
+  const team = ev.actor === "system" ? "system" : (liveState?.agents?.[ev.actor]?.team || "system");
+  const row = el("div", { class: `feed-row ev-${ev.type} ev-${team}` },
     el("span", { class: "t" }, `#${ev.seq}`),
-    el("span", { class: "m" }, fmtEvent(ev)));
+    el("span", { class: "m" }, fmtEvent(ev)),
+    ev.type === "protocol_parse" && ev.payload.detected_protocol
+      ? el("span", { class: "chip", title: `configured: ${ev.payload.configured_protocol}` },
+        ev.payload.detected_protocol) : null);
   const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
   feed.append(row);
   while (feed.children.length > 260) feed.firstChild.remove();
-  if (doScroll && atEnd) feed.scrollTop = feed.scrollHeight;
+  if (doScroll && atEnd && witnessAutoScroll) feed.scrollTop = feed.scrollHeight;
 }
 
 function renderSides() {
-  if (!liveState || !match) return;
+  if (!liveState || !match) {
+    for (const team of ["purple", "orange"]) {
+      const wrap = document.getElementById(`agents-${team}`);
+      if (wrap && !wrap.children.length) {
+        wrap.append(el("div", { class: "agent-block muted" }, "select a match to see its roster"));
+      }
+    }
+    return;
+  }
   for (const team of ["purple", "orange"]) {
     const wrap = document.getElementById(`agents-${team}`);
     if (!wrap) continue;
@@ -305,22 +693,28 @@ function renderSides() {
     }
     for (const a of agents) {
       const tokenPct = a.token_budget ? Math.min(100, (a.tokens_used / a.token_budget) * 100) : 0;
-      const actPct = a.actions_left != null && match ? 100 - Math.min(100, (a.actions_left / Math.max(1, a.actions_left + 1)) * 100) : 0;
-      const thinking = arena?.thinking?.has(a.id);
+      const stateLabel = agentStateLabel(a);
+      const phase = agentPhase[a.id] || {};
       const block = el("div", { class: "agent-block" },
         el("div", { class: "agent-name" },
           sigilChip(a.role, team),
           el("span", {}, a.display_name || a.id),
           el("span", { class: "agent-role" }, a.role),
           mockChipFor(a.id)),
-        el("div", { class: `agent-activity ${thinking ? "thinking" : ""}` },
-          thinking ? "inference in flight…" : `@ ${liveState.locations?.[a.location]?.name || a.location} · ${a.status}`),
+        el("div", { class: `agent-activity ${phase.state === "inference" ? "thinking" : ""} agent-state-${stateLabel.replace(/[^a-z]+/g, "_")}`,
+          "data-agent-phase": a.id },
+          phase.state === "inference" ? "inference request in progress — 0m 0s elapsed"
+            : `@ ${liveState.locations?.[a.location]?.name || a.location} · ${stateLabel}`),
+        phase.latency_ms != null ? el("div", { class: "mono muted", style: { fontSize: "10px" } },
+          `last inference: ${(phase.latency_ms / 1000).toFixed(1)}s${phase.usage?.total_tokens ? ` · ${phase.usage.total_tokens} tok` : ""}`) : null,
         el("div", { class: "res-bar", title: "token budget used" },
           el("i", { style: { width: tokenPct + "%", background: team === "purple" ? "var(--purple)" : "var(--orange)" } })),
         el("div", { class: "muted", style: { fontSize: "10px", marginTop: "3px", fontFamily: "var(--mono)" } },
           `tokens ${a.tokens_used}/${a.token_budget || "∞"} · actions left ${a.actions_left}`),
-        el("div", { style: { marginTop: "4px" } },
-          el("button", { class: "btn small ghost-btn", onclick: () => inspectAgent(a.id) }, "inspect")));
+        el("div", { style: { marginTop: "4px", display: "flex", gap: "4px" } },
+          el("button", { class: "btn small ghost-btn", onclick: () => inspectAgent(a.id) }, "inspect"),
+          el("button", { class: "btn small ghost-btn", title: "center the arena camera on this agent",
+            onclick: () => arena.centerOnAgent(a.id) }, "◎ center")));
       wrap.append(block);
     }
     // objectives
@@ -391,6 +785,7 @@ function renderTimeline() {
   const canvas = document.getElementById("timeline-canvas");
   if (!canvas) return;
   const r = canvas.getBoundingClientRect();
+  if (!r.width) return;
   canvas.width = r.width * devicePixelRatio;
   const ctx = canvas.getContext("2d");
   ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
@@ -428,18 +823,49 @@ async function control(action) {
   if (!matchId) { toast("select a match first", "warn"); return; }
   try {
     const res = await api.post(`/api/matches/${matchId}/${action}`);
-    if (action === "reset") { events = []; score = null; }
+    if (action === "reset") { events = []; score = null; agentPhase = {}; }
     toast(`${action}: ok`);
     await refresh();
+    if (window.__ccMatchOptionsRefresh) window.__ccMatchOptionsRefresh();
   } catch (e) {
     toast(`${action} failed: ${e.message}`, "error");
   }
 }
 
-function toggleFullscreen() {
-  fullscreen = !fullscreen;
-  document.getElementById("cc").classList.toggle("fullscreen-arena", fullscreen);
-  setTimeout(() => arena?.draw(), 30);
+// ---------------------------------------------------------------- fullscreen
+// v0.8.4 root-cause fix: the old CSS-only class collapsed grid tracks while the
+// canvas kept stale pixel dimensions, producing a black screen. Fullscreen now
+// uses the real Fullscreen API on the arena stage; a ResizeObserver (in
+// ArenaView) re-sizes the canvas and redraws on every transition, and the live
+// SSE feed keeps driving events throughout.
+async function toggleFullscreen() {
+  const stage = document.getElementById("arena-stage");
+  if (!stage) return;
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else {
+      fullscreenRoot = stage;
+      await stage.requestFullscreen();
+    }
+  } catch (e) {
+    // API unavailable/denied: CSS fallback still resizes via ResizeObserver
+    fullscreen = !fullscreen;
+    stage.classList.toggle("cc-fs-fallback", fullscreen);
+    toast(`fullscreen via fallback (${e.message})`, "warn");
+  }
+}
+
+function onFullscreenChange() {
+  fullscreen = !!document.fullscreenElement;
+  const stage = document.getElementById("arena-stage");
+  if (stage) stage.classList.toggle("cc-fs-active", fullscreen);
+  // redraw on the next two frames (enter + settle) and after exit
+  requestAnimationFrame(() => { arena?.fitAll(); });
+  setTimeout(() => arena?.draw(), 120);
+  const btn = document.getElementById("tb-full");
+  if (btn) btn.textContent = fullscreen ? "⤡ exit fullscreen" : "⛶ fullscreen";
+  if (fullscreen) toast("fullscreen arena — live events continue; Esc or ⤡ to exit");
 }
 
 // ---------------------------------------------------------------- modals
@@ -449,15 +875,19 @@ async function inspectAgent(agentId) {
     const { match: m } = await api.get(`/api/matches/${matchId}`);
     const rosterAgent = Object.values(m.roster || {}).flatMap((s) => s.agents || []).find((a) => a.id === agentId);
     const st = liveState?.agents?.[agentId] || {};
+    const phase = agentPhase[agentId] || {};
     const body = el("div", {},
       el("h3", { style: { marginTop: "0", fontFamily: "var(--mono)" } }, st.display_name || agentId),
       kvRows([
         ["team / role", `${st.team} / ${st.role}`],
         ["status", st.status],
+        ["activity state", agentStateLabel(st)],
         ["location", liveState?.locations?.[st.location]?.name || st.location],
         ["model", rosterAgent ? `${rosterAgent.model_label || rosterAgent.model || "unbound"}` : "—"],
+        ["protocol", rosterAgent?.protocol || "auto"],
         ["tokens", `${st.tokens_used} / ${st.token_budget || "∞"}`],
         ["actions left", st.actions_left],
+        ["last inference latency", phase.latency_ms != null ? `${(phase.latency_ms / 1000).toFixed(1)} s` : "—"],
         ["permitted verbs", (st.permitted_actions || []).join(", ")],
         ["notebook entries", (st.notebook || []).length],
       ]),
@@ -465,12 +895,15 @@ async function inspectAgent(agentId) {
         el("div", { class: "panel-title" }, "PERSONA"), el("div", { class: "panel-body muted" }, rosterAgent.persona)) : null,
       rosterAgent?.strategy ? el("div", { style: { marginTop: "10px" } },
         el("div", { class: "panel-title" }, "STRATEGY INSTRUCTIONS"), el("div", { class: "panel-body muted" }, rosterAgent.strategy)) : null,
-      (st.notebook || []).length ? el("div", { style: { marginTop: "10px" } },
-        el("div", { class: "panel-title" }, "PRIVATE NOTEBOOK (MATCH-LOCAL)"),
-        el("div", { class: "panel-body" }, ...(st.notebook || []).map((n) => el("div", { class: "mono muted", style: { fontSize: "11px" } }, `turn ${n.turn}: ${n.text}`)))) : null,
+      (st.action_history || []).length ? el("div", { style: { marginTop: "10px" } },
+        el("div", { class: "panel-title" }, "ACTION HISTORY (OBSERVED EFFECTS)"),
+        el("div", { class: "panel-body feed" }, st.action_history.slice(-14).map((h) =>
+          el("div", { class: "feed-row" },
+            el("span", { class: "t" }, `T${h.turn}`),
+            el("span", { class: "m" }, `${h.verb} ${JSON.stringify(h.params || {})} — ${h.result}${h.new_info ? " · new information" : ""}`))))) : null,
       el("div", { style: { marginTop: "10px" } },
-        el("div", { class: "panel-title" }, "RECENT ACTIONS"),
-        el("div", { class: "panel-body feed" }, events.filter((e) => e.actor === agentId && ["action_accepted", "action_rejected", "model_error"].includes(e.type)).slice(-12).map((e) =>
+        el("div", { class: "panel-title" }, "RECENT WITNESS EVENTS"),
+        el("div", { class: "panel-body feed" }, events.filter((e) => e.actor === agentId && ["action_accepted", "action_rejected", "model_error", "protocol_parse"].includes(e.type)).slice(-12).map((e) =>
           el("div", { class: "feed-row" }, el("span", { class: "t" }, `#${e.seq}`), el("span", { class: "m" }, fmtEvent(e)))))),
     );
     openModal(`agent — ${agentId}`, body);
@@ -500,7 +933,10 @@ async function inspectLocation(locId) {
           a.label || a.id, a.kind, a.owner_team,
           a.authentic ? "yes" : "DECOY", a.sealed ? "sealed" : "—", a.visibility,
         ]))))) : el("div", { class: "panel-body muted" }, "none"),
-    ));
+    ),
+    el("div", { style: { marginTop: "10px" } },
+      el("button", { class: "btn small", onclick: () => { arena.centerOnWorld((0), (0)); document.querySelector(".modal-close")?.click(); arena.centerOnLocation?.(locId); } },
+        "◎ center camera on this location")));
   openModal(`location — ${locId}`, body);
 }
 

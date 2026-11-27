@@ -12,7 +12,8 @@ export async function renderSettings(container) {
   const server = settings.server || {};
   const delayIn = el("input", { type: "number", value: server.turn_delay_ms ?? 800 });
   const promptIn = el("input", { type: "number", value: server.prompt_max_chars ?? 24000 });
-  const timeoutIn = el("input", { type: "number", value: server.request_timeout_s ?? 90 });
+  const timeoutIn = el("input", { type: "number", value: server.request_timeout_s ?? 1800,
+      title: "default inference timeout in seconds — v0.8.4 default 1800 s (30 minutes) for slow local models; explicitly configured values are always preserved" });
   const motionChk = el("input", { type: "checkbox", checked: reducedMotion() });
   motionChk.addEventListener("change", () => {
     setReducedMotion(motionChk.checked);
@@ -26,7 +27,7 @@ export async function renderSettings(container) {
     el("div", { class: "panel-body form-grid" },
       el("label", { class: "field" }, "inter-turn delay (ms) — pacing for live viewing", delayIn),
       el("label", { class: "field" }, "max prompt chars (context guard)", promptIn),
-      el("label", { class: "field" }, "model request timeout (s)", timeoutIn),
+      el("label", { class: "field" }, "model request timeout (seconds) — default 1800 s for slow local inference", timeoutIn),
       el("button", { class: "btn primary", onclick: async () => {
         try {
           await api.put("/api/settings", { server: {

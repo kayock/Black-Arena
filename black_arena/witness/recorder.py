@@ -75,6 +75,22 @@ def replay_match(db, match_id: str, include_states: bool = True) -> dict:
     if not scenario:
         return {"error": f"scenario '{match['scenario_id']}' missing"}
     doc = scenario["definition"]
+    # v0.8.4: replay must honor the MATCH's authoritative seed (the conductor
+    # overrides the scenario default with the operator-requested seed before
+    # building state) and the validated deliberate role reversal — otherwise
+    # any explicitly seeded or reversed match shows a false replay divergence.
+    if match.get("seed") is not None:
+        doc = {**doc, "seed": int(match["seed"])}
+    mcfg = match.get("config") or {}
+    if isinstance(mcfg, str):
+        import json as _json
+        try:
+            mcfg = _json.loads(mcfg or "{}")
+        except Exception:
+            mcfg = {}
+    if mcfg.get("role_reversal"):
+        from ..engine.scenario import apply_role_reversal
+        doc = apply_role_reversal(doc)
 
     state = build_initial_state(doc, match_id)
     state.phase = "running"

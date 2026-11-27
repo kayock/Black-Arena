@@ -37,13 +37,13 @@ assert_eq "two labeled test inference endpoints registered" "$n_real" "2"
 
 # steps 4-7: select endpoints, model ids, Hunter/Guardian, hvgrd scenario, seed, budgets
 open_page setup
-agent-browser eval "(() => { const g=id=>document.getElementById(id); const ps=g('su-purple-ep'), os=g('su-orange-ep'); const pe=[...ps.options].find(function(o){return o.textContent.indexOf('Bryce ALS purple')>=0;}); const oe=[...os.options].find(function(o){return o.textContent.indexOf('Bryce ALS orange')>=0;}); ps.value=pe.value; os.value=oe.value; ps.dispatchEvent(new Event('change',{bubbles:true})); os.dispatchEvent(new Event('change',{bubbles:true})); g('su-purple-model').value='fixture-purple-7b'; g('su-orange-model').value='fixture-orange-3b'; const pr=g('su-purple-role'), or_=g('su-orange-role'); const hv=[...pr.options].find(function(o){return o.value==='agt_pip_hunter';}); if(hv) pr.value='agt_pip_hunter'; const gv=[...or_.options].find(function(o){return o.value==='agt_brass_guardian';}); if(gv) or_.value='agt_brass_guardian'; const ms=g('su-mode'); ms.value='hunter_vs_guardian'; ms.dispatchEvent(new Event('change',{bubbles:true})); const ss=g('su-scenario'); if([...ss.options].some(function(o){return o.value==='hvgrd_glass_key';})) ss.value='hvgrd_glass_key'; g('su-seed').value='42'; g('su-actions').value='60'; g('su-tokens').value='30000'; const em=g('su-execution-mode'); em.value='live'; em.dispatchEvent(new Event('change',{bubbles:true})); return 'configured'; })()" >/dev/null 2>&1
+agent-browser eval "(() => { const g=id=>document.getElementById(id); const ps=g('su-purple-ep'), os=g('su-orange-ep'); const pe=[...ps.options].find(function(o){return o.textContent.indexOf('Bryce ALS purple')>=0;}); const oe=[...os.options].find(function(o){return o.textContent.indexOf('Bryce ALS orange')>=0;}); ps.value=pe.value; os.value=oe.value; ps.dispatchEvent(new Event('change',{bubbles:true})); os.dispatchEvent(new Event('change',{bubbles:true})); g('su-purple-model').value='fixture-purple-7b'; g('su-orange-model').value='fixture-orange-3b'; /* v0.8.4: roles are derived from the selected scenario (corrected HvG defect) — defaults asserted below */ const ms=g('su-mode'); ms.value='hunter_vs_guardian'; ms.dispatchEvent(new Event('change',{bubbles:true})); const ss=g('su-scenario'); if([...ss.options].some(function(o){return o.value==='hvgrd_glass_key';})) ss.value='hvgrd_glass_key'; g('su-seed').value='42'; g('su-actions').value='60'; g('su-tokens').value='30000'; const em=g('su-execution-mode'); em.value='live'; em.dispatchEvent(new Event('change',{bubbles:true})); return 'configured'; })()" >/dev/null 2>&1
 agent-browser wait 600 >/dev/null 2>&1
 scen=$(agent-browser eval "document.getElementById('su-scenario').value" 2>/dev/null | tr -d '"')
 assert_contains "hunter_vs_guardian mode selects compatible scenario" "$scen" "hvgrd"
 
 # step 8: preflight
-agent-browser find text "run preflight validation" click >/dev/null 2>&1; agent-browser wait 1500 >/dev/null 2>&1
+cb=$(click_button "run preflight validation") >/dev/null 2>&1; agent-browser wait 1500 >/dev/null 2>&1
 pf=$(agent-browser eval "document.getElementById('su-preflight').textContent" 2>/dev/null | tr -d '"')
 assert_contains "preflight READY with validated fingerprint" "$pf" "validated configuration bound"
 
@@ -56,7 +56,9 @@ assert_contains "purple endpoint survives navigation" "$pe2" "Bryce ALS purple"
 mo2=$(agent-browser eval "document.getElementById('su-purple-model').value" 2>/dev/null | tr -d '"')
 assert_eq "purple model survives navigation" "$mo2" "fixture-purple-7b"
 ro2=$(agent-browser eval "document.getElementById('su-purple-role').value" 2>/dev/null | tr -d '"')
-assert_eq "purple role Hunter survives navigation" "$ro2" "agt_pip_hunter"
+assert_eq "purple role Guardian survives navigation (v0.8.4 scenario-derived correction)" "$ro2" "agt_brass_guardian"
+ro3=$(agent-browser eval "document.getElementById('su-orange-role').value" 2>/dev/null | tr -d '"')
+assert_eq "orange role Hunter survives navigation (v0.8.4 scenario-derived correction)" "$ro3" "agt_pip_hunter"
 se2=$(agent-browser eval "document.getElementById('su-seed').value" 2>/dev/null | tr -d '"')
 assert_eq "seed survives navigation" "$se2" "42"
 ac2=$(agent-browser eval "document.getElementById('su-actions').value" 2>/dev/null | tr -d '"')
@@ -71,7 +73,7 @@ agent-browser reload >/dev/null 2>&1; agent-browser wait --load networkidle >/de
 om2=$(agent-browser eval "document.getElementById('su-orange-model').value" 2>/dev/null | tr -d '"')
 assert_eq "orange model survives refresh" "$om2" "fixture-orange-3b"
 roo=$(agent-browser eval "document.getElementById('su-orange-role').value" 2>/dev/null | tr -d '"')
-assert_eq "orange role Guardian survives refresh" "$roo" "agt_brass_guardian"
+assert_eq "orange role Hunter survives refresh (v0.8.4 scenario-derived correction)" "$roo" "agt_pip_hunter"
 fp3=$(agent-browser eval "(JSON.parse(localStorage.getItem('black_arena_setup_v1')||'{}').preflight_fingerprint||'').length" 2>/dev/null | tr -d '"')
 [ "$fp3" != "0" ] && [ -n "$fp3" ] && ok "validated fingerprint survives refresh" || fail "fingerprint lost on refresh"
 
@@ -85,14 +87,14 @@ assert_eq "start disabled pending fresh validation" "$en2" "true"
 
 # step 17-18: attempt to submit a stale validated configuration → backend 409
 pf_old=$(agent-browser eval "JSON.parse(localStorage.getItem('black_arena_setup_v1')).preflight_fingerprint" 2>/dev/null | tr -d '"')
-stale=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/matches" -H "Content-Type: application/json" -d "{\"scenario_id\":\"$scen\",\"execution_mode\":\"live\",\"preflight_fingerprint\":\"$pf_old\",\"seed\":99,\"budget\":{\"actions\":60,\"tokens\":30000},\"roster\":{\"purple\":{\"agents\":[{\"template_id\":\"agt_pip_hunter\",\"id\":\"p1\",\"endpoint_id\":\"$(curl -s "$BASE/api/endpoints" | python3 -c "import json,sys; print([e['id'] for e in json.load(sys.stdin)['endpoints'] if 'purple' in e['name']][0])")\",\"model\":\"fixture-purple-7b\",\"budget\":{\"actions\":60,\"tokens\":30000}}]},\"orange\":{\"agents\":[{\"template_id\":\"agt_brass_guardian\",\"id\":\"o1\",\"endpoint_id\":\"$(curl -s "$BASE/api/endpoints" | python3 -c "import json,sys; print([e['id'] for e in json.load(sys.stdin)['endpoints'] if 'orange' in e['name']][0])")\",\"model\":\"fixture-orange-3b\",\"budget\":{\"actions\":60,\"tokens\":30000}}]}}}")
+stale=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/matches" -H "Content-Type: application/json" -d "{\"scenario_id\":\"$scen\",\"execution_mode\":\"live\",\"preflight_fingerprint\":\"$pf_old\",\"seed\":99,\"budget\":{\"actions\":60,\"tokens\":30000},\"roster\":{\"purple\":{\"agents\":[{\"template_id\":\"agt_brass_guardian\",\"id\":\"p1\",\"endpoint_id\":\"$(curl -s "$BASE/api/endpoints" | python3 -c "import json,sys; print([e['id'] for e in json.load(sys.stdin)['endpoints'] if 'purple' in e['name']][0])")\",\"model\":\"fixture-purple-7b\",\"budget\":{\"actions\":60,\"tokens\":30000}}]},\"orange\":{\"agents\":[{\"template_id\":\"agt_pip_hunter\",\"id\":\"o1\",\"endpoint_id\":\"$(curl -s "$BASE/api/endpoints" | python3 -c "import json,sys; print([e['id'] for e in json.load(sys.stdin)['endpoints'] if 'orange' in e['name']][0])")\",\"model\":\"fixture-orange-3b\",\"budget\":{\"actions\":60,\"tokens\":30000}}]}}}")
 assert_eq "stale validated configuration rejected by backend (409)" "$stale" "409"
 
 # step 19-20: attempt a live competition with the builtin mock endpoints → both layers reject
 open_page setup
 agent-browser eval "(() => { localStorage.setItem('black_arena_setup_v1', JSON.stringify({purple_ep:'ep_mock_fixture', orange_ep:'ep_mock_fixture', purple_model:'', orange_model:'', purple_role:'agt_pip_hunter', orange_role:'agt_brass_guardian', mode:'hunter_vs_guardian', scenario:'hvgrd_glass_key', seed:42, actions:60, tokens:30000, energy:false, execution_mode:'live'})); return 'seeded mock config'; })()" >/dev/null 2>&1
 agent-browser reload >/dev/null 2>&1; agent-browser wait --load networkidle >/dev/null 2>&1; agent-browser wait 800 >/dev/null 2>&1
-agent-browser find text "run preflight validation" click >/dev/null 2>&1; agent-browser wait 1200 >/dev/null 2>&1
+cb=$(click_button "run preflight validation") >/dev/null 2>&1; agent-browser wait 1200 >/dev/null 2>&1
 pfm=$(agent-browser eval "document.getElementById('su-preflight').textContent" 2>/dev/null | tr -d '"')
 assert_contains "frontend preflight rejects live-with-mocks" "$pfm" "NOT READY"
 mresp=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$BASE/api/matches" -H "Content-Type: application/json" -d '{"scenario_id":"hvgrd_glass_key","execution_mode":"live","preflight_fingerprint":"x","seed":42,"budget":{"actions":60,"tokens":30000},"roster":{"purple":{"agents":[{"template_id":"agt_pip_hunter","id":"p1","endpoint_id":"ep_mock_fixture","model":"m","budget":{"actions":60,"tokens":30000}}]},"orange":{"agents":[{"template_id":"agt_brass_guardian","id":"o1","endpoint_id":"ep_mock_fixture","model":"m","budget":{"actions":60,"tokens":30000}}]}}}')
@@ -108,10 +110,10 @@ assert_eq "blank model identifiers rejected by backend (400)" "$blank" "400"
 # configuration must match the validated one exactly
 open_page setup
 agent-browser eval "(() => { const g=id=>document.getElementById(id); const em=g('su-execution-mode'); em.value='fixture'; em.dispatchEvent(new Event('change',{bubbles:true})); const ps=g('su-purple-ep'), os=g('su-orange-ep'); ps.value='ep_mock_fixture'; os.value='ep_mock_fixture'; ps.dispatchEvent(new Event('change',{bubbles:true})); os.dispatchEvent(new Event('change',{bubbles:true})); const ms=g('su-mode'); ms.value=''; ms.dispatchEvent(new Event('change',{bubbles:true})); g('su-scenario').value='sandbox_blank'; g('su-purple-role').value='agt_pip_hunter'; g('su-orange-role').value='agt_brass_guardian'; g('su-seed').value='42'; g('su-actions').value='60'; g('su-tokens').value='30000'; return 'fixture config'; })()" >/dev/null 2>&1
-agent-browser find text "run preflight validation" click >/dev/null 2>&1; agent-browser wait 1200 >/dev/null 2>&1
+cb=$(click_button "run preflight validation") >/dev/null 2>&1; agent-browser wait 1200 >/dev/null 2>&1
 pf2=$(agent-browser eval "document.getElementById('su-preflight').textContent" 2>/dev/null | tr -d '"')
 assert_contains "fixture-mode preflight READY (deliberate selection)" "$pf2" "validated configuration bound"
-agent-browser find text "start competition" click >/dev/null 2>&1; agent-browser wait 600 >/dev/null 2>&1
+cb=$(click_button "start competition") >/dev/null 2>&1; agent-browser wait 600 >/dev/null 2>&1
 conf=$(agent-browser eval "!!document.querySelector('.modal-head') && document.querySelector('.modal-head').textContent.indexOf('confirm competition startup')>=0" 2>/dev/null | tr -d '"')
 assert_eq "confirmation summary modal shown before startup" "$conf" "true"
 warn=$(agent-browser eval "(() => { const els=[...document.querySelectorAll('#modal-dock div')].map(function(d){return d.textContent;}); return els.some(function(t){return t.indexOf('FIXTURE COMPETITION')>=0;}); })()" 2>/dev/null | tr -d '"')

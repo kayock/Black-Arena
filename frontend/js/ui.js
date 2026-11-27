@@ -9,7 +9,11 @@ export function el(tag, attrs = {}, ...children) {
     else if (k === "html") node.innerHTML = v;
     else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? "" : v);
   }
-  for (const c of children.flat()) {
+  // v0.8.4 fix: DEEP-flatten children. The old single-level flat() left
+  // nested row arrays (e.g. the confirmation dialog's kv pairs) to be
+  // String()ified, rendering "[object HTMLDivElement]"/"[[object
+  // HTMLSpanElement]]" instead of the intended elements.
+  for (const c of children.flat(Infinity)) {
     if (c === null || c === undefined || c === false) continue;
     node.append(c.nodeType ? c : document.createTextNode(String(c)));
   }
@@ -44,11 +48,16 @@ export function kvRows(pairs) {
 
 export function statusChip(status) {
   const map = {
-    running: "green", completed: "green", created: "", paused: "",
-    terminated: "red", active: "green", suspended: "red", accepted: "green",
+    running: "green", completed: "green", created: "", ready: "green",
+    waiting_inference: "", paused: "",
+    terminated: "red", failed: "red", cancelled: "red",
+    active: "green", suspended: "red", accepted: "green",
     verified: "green", refuted: "red", pending: "", broken: "red",
   };
-  return el("span", { class: `chip ${map[status] || ""}` }, status);
+  const labels = {
+    waiting_inference: "waiting for inference",
+  };
+  return el("span", { class: `chip ${map[status] || ""}` }, labels[status] || status);
 }
 
 export function mockChip(endpointKind, model) {
@@ -99,6 +108,10 @@ export function fmtEvent(ev) {
     case "match_paused": return `match paused`;
     case "match_resumed": return `match resumed`;
     case "world_event": return `world: ${p.data?.note || p.kind}`;
+    case "protocol_parse":
+      return p.kind === "identifier_resolution"
+        ? `identifier resolution: ${(p.resolutions || []).map((r) => `${r.field} '${r.submitted}' -> '${r.resolved}'`).join(", ")}`
+        : `${ev.actor} response parsed via ${p.detected_protocol} (configured ${p.configured_protocol})${p.parse_ok ? "" : ` — FAILED: ${p.error || ""}`}`;
     default:
       if (ev.type === "prompt_built") return `${ev.actor} projection built (${p.chars} chars)`;
       return ev.type;

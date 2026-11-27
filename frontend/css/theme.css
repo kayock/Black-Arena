@@ -183,20 +183,84 @@ table.data tr:hover td { background: rgba(17,22,29,.7); }
 }
 
 /* ---------------------------------------------------------------- command center */
-#cc {
-  display: grid; height: 100%;
-  grid-template-columns: 270px 1fr 270px;
-  grid-template-rows: 1fr 236px;
-  gap: 6px; padding: 6px;
+/* ---------- v0.8.4 Command Center shell ----------
+   Dedicated toolbar row, resizable faction/arena/witness areas with
+   draggable dividers, view controls that never overlap arena graphics. */
+#cc-shell {
+  display: flex; flex-direction: column; height: 100%;
+  gap: 0; padding: 0;
   background: var(--bg-main);
+  min-height: 0;
 }
-#cc.fullscreen-arena {
-  grid-template-columns: 0 1fr 0;
-  grid-template-rows: 1fr 0;
+#cc-toolbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 8px 10px; background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-idle);
+  min-height: 44px;
 }
-#cc .side, #cc .bottom { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
-#cc .center { min-width: 0; min-height: 0; position: relative; }
-#cc.fullscreen-arena .side, #cc.fullscreen-arena .bottom { display: none; }
+#cc-toolbar .tb-label { font-size: 11px; letter-spacing: 1.5px; }
+#cc-toolbar .tb-sep { width: 1px; height: 22px; background: var(--border-idle); margin: 0 4px; }
+#cc-toolbar .tb-spacer { flex: 1; }
+#cc-toolbar .btn { white-space: nowrap; }
+#cc-toolbar select { max-width: 300px; }
+#cc-status-chip { min-width: 86px; text-align: center; }
+#cc-main {
+  flex: 1; display: flex; min-height: 0; gap: 0; padding: 6px;
+}
+#cc-main .side { min-width: 0; overflow: hidden; display: flex; flex-direction: column; flex: 0 0 auto; }
+#cc-main .center { min-width: 0; min-height: 0; position: relative; flex: 1 1 auto;
+  display: flex; flex-direction: column; background: var(--bg-main); }
+.cc-divider {
+  flex: 0 0 7px; background: transparent; position: relative; z-index: 6;
+  touch-action: none;
+}
+.cc-divider.v { cursor: col-resize; margin: 0 1px; }
+.cc-divider.v::after { content: ""; position: absolute; left: 3px; top: 20%; bottom: 20%; width: 2px;
+  background: var(--border-idle); border-radius: 1px; transition: background .15s; }
+.cc-divider.v:hover::after, .cc-divider.v:active::after { background: var(--green); }
+.cc-divider.h { cursor: row-resize; height: 7px; flex: 0 0 7px; margin: 1px 6px; }
+.cc-divider.h::after { content: ""; position: absolute; top: 3px; left: 10%; right: 10%; height: 2px;
+  background: var(--border-idle); border-radius: 1px; transition: background .15s; }
+.cc-divider.h { position: relative; }
+.cc-divider.h:hover::after, .cc-divider.h:active::after { background: var(--green); }
+#cc-bottom { min-height: 100px; display: flex; flex-direction: column; padding: 0 6px 6px; }
+#arena-stage {
+  position: relative; flex: 1; min-height: 0; width: 100%;
+  background: var(--bg-main); overflow: hidden; border: 1px solid var(--border-idle);
+  border-radius: 6px;
+}
+#arena-canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#arena-minimap {
+  position: absolute; right: 10px; top: 10px; width: 170px; height: 110px;
+  background: rgba(5,7,10,.82); border: 1px solid var(--border-idle); border-radius: 4px;
+  z-index: 4; cursor: crosshair;
+}
+#view-controls {
+  position: absolute; right: 8px; bottom: 8px; z-index: 5;
+  display: flex; gap: 5px; align-items: center; flex-wrap: wrap; justify-content: flex-end;
+  max-width: calc(100% - 16px);
+}
+.viewctl-hint { font-size: 9.5px; color: var(--text-secondary); opacity: .8; }
+/* exit-fullscreen lives in the stage; only meaningful while fullscreen */
+#arena-stage:not(:fullscreen):not(.cc-fs-fallback) .fs-exit { display: none; }
+.viewctl { background: rgba(5,7,10,.85); }
+#cc-fs-note { position: absolute; left: 10px; bottom: 8px; z-index: 5; }
+/* Fullscreen via the Fullscreen API: the stage fills the screen; the
+   ResizeObserver in ArenaView re-sizes + redraws the canvas automatically. */
+#arena-stage:fullscreen { width: 100vw; height: 100vh; border: none; border-radius: 0; }
+#arena-stage:fullscreen #view-controls { max-width: calc(100vw - 16px); }
+.cc-fs-fallback { position: fixed !important; inset: 0 !important; z-index: 999;
+  width: 100vw !important; height: 100vh !important; }
+.witness-controls {
+  display: flex; gap: 5px; align-items: center; flex-wrap: wrap;
+  padding: 4px 8px; border-bottom: 1px solid rgba(31,41,55,.5);
+}
+.witness-controls .input { font-size: 11px; padding: 3px 6px; background: rgba(5,7,10,.7); color: var(--text-primary); border: 1px solid var(--border-idle); border-radius: 3px; }
+.witness-search { flex: 1 1 130px; min-width: 100px; }
+.witness-filter { flex: 0 1 auto; }
+.witness-auto { font-size: 10px; color: var(--text-secondary); display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+.agent-state-unavailable, .agent-state-inference_error, .agent-state-action_rejected { color: var(--crimson-bright); }
+.agent-state-finished { color: var(--green-bright); }
 
 .team-head {
   display: flex; justify-content: space-between; align-items: center;
@@ -253,10 +317,6 @@ table.data tr:hover td { background: rgba(17,22,29,.7); }
 .stat-line { display: flex; justify-content: space-between; color: var(--text-secondary); }
 .stat-line b { color: var(--text-primary); font-weight: 600; }
 
-.cc-controls {
-  position: absolute; top: 8px; right: 10px; display: flex; gap: 6px; z-index: 5;
-}
-
 /* modal */
 .modal-backdrop {
   position: fixed; inset: 0; background: rgba(5,7,10,.78);
@@ -311,9 +371,14 @@ pre.log-code {
   .nav-links { display: flex; padding: 0; }
   .nav-links a { border-left: none; border-bottom: 2px solid transparent; white-space: nowrap; }
   .nav-foot { display: none; }
-  #cc { grid-template-columns: 1fr; grid-template-rows: auto auto auto auto; height: auto; }
-  #cc .side, #cc .bottom { max-height: 320px; }
+  #cc-main { flex-direction: column; overflow-y: auto; }
+  #cc-main .side { width: 100% !important; max-height: 300px; }
+  .cc-divider.v { display: none; }
+  #cc-bottom { height: 260px !important; }
   .bottom-grid { grid-template-columns: 1fr; }
+  #arena-minimap { display: none; }
+  #cc-toolbar { gap: 6px; }
+  #cc-toolbar select { max-width: 60vw; }
 }
 
 body.reduced-motion * { animation: none !important; transition: none !important; }

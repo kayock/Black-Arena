@@ -6,6 +6,7 @@
 # never be created from a configuration other than the one that was validated.
 
 from ..util.jsonutil import canonical_hash
+from ..engine.scenario import role_conflict, apply_role_reversal, role_reversal_rejected
 
 EXECUTION_MODES = ("live", "fixture", "human", "mixed")
 
@@ -70,6 +71,7 @@ def competition_fingerprint(config: dict) -> str:
         "seed": config.get("seed"),
         "budget": config.get("budget"),
         "energy": config.get("energy"),
+        "role_reversal": bool(config.get("role_reversal")),
         "roster": {
             team: [
                 {
@@ -89,7 +91,18 @@ def competition_fingerprint(config: dict) -> str:
     return canonical_hash(core)
 
 
-def _validate_side(ctx, team, side, mode, checks, scen, scenario_roles):
+def _authored_team_roles(scen, team) -> set:
+    """Roles the scenario authors for one team (empty when unauthored).
+    `scen` is the stored scenario row — agents live under `definition`."""
+    if not scen:
+        return set()
+    defn = scen.get("definition") or (scen if "agents" in scen else {})
+    return {(a.get("role") or "").strip().lower()
+            for a in (defn.get("agents") or []) if a.get("team") == team}
+
+
+def _validate_side(ctx, team, side, mode, checks, scen, scenario_roles,
+                   role_reversal=False):
     """Validate one roster side. Returns (ok, participant classification)."""
     ok = True
     agents = side.get("agents") or []
@@ -175,6 +188,27 @@ def _validate_side(ctx, team, side, mode, checks, scen, scenario_roles):
                                "detail": f"role '{rid}' is not part of scenario "
                                          f"'{scen['id']}' cast ({', '.join(sorted(scenario_roles))}) "
                                          "— roster substitution applies; verify this is intended"})
+            # v0.8.4 role/objective compatibility: the selected archetype must
+            # agree with the objective the scenario assigns this team, unless
+            # the operator deliberately requested validated role reversal.
+            authored = _authored_team_roles(scen, team)
+            for ar in sorted(authored):
+                conflict = role_conflict(ar, rid)
+                if conflict is None:
+                    continue
+                if role_reversal:
+                    checks.append({"check": f"{team} role/objective ({aid})",
+                                   "ok": True,
+                                   "detail": f"DELIBERATE ROLE REVERSAL — {conflict}; "
+                                             "scenario objectives, intelligence, artifact "
+                                             "ownership and placement were remapped"})
+                else:
+                    checks.append({"check": f"{team} role/objective ({aid})",
+                                   "ok": False, "detail": conflict + (
+                                       " — select a compatible role for this faction, "
+                                       "or enable deliberate role reversal in setup")})
+                    ok = False
+                break
     return ok, kinds
 
 
@@ -229,12 +263,28 @@ def validate_competition_config(ctx, body: dict) -> dict:
                    "detail": scen["id"] if scen else "unknown scenario id"})
     scen_roles = _scenario_role_requirements(scen) if scen else set()
 
+    # v0.8.4: deliberate role reversal is an explicitly validated mechanism —
+    # never a silent fallback. When requested, the scenario must support the
+    # generic purple<->orange remap; when rejected, the configuration fails.
+    role_reversal = bool(body.get("role_reversal"))
+    if role_reversal and scen:
+        reason = role_reversal_rejected(scen.get("definition") or {})
+        if reason:
+            checks.append({"check": "role reversal", "ok": False, "detail": reason})
+            return {"ready": False, "checks": checks, "config": None,
+                    "fingerprint": None, "classification": None}
+        checks.append({"check": "role reversal", "ok": True,
+                       "detail": "deliberate reversal authorized — scenario "
+                                 "objectives, intelligence, artifact ownership, "
+                                 "placement and team metadata will be remapped"})
+
     roster = body.get("roster") or {}
     sides = {}
     all_kinds = []
     for team in ("purple", "orange"):
         ok, kinds = _validate_side(ctx, team, roster.get(team) or {}, mode,
-                                   checks, scen, scen_roles)
+                                   checks, scen, scen_roles,
+                                   role_reversal=role_reversal)
         all_kinds.extend(kinds)
         sides[team] = ok
 
@@ -282,6 +332,7 @@ def validate_competition_config(ctx, body: dict) -> dict:
         "seed": seed if isinstance(seed, int) else None,
         "budget": {"actions": budget.get("actions"), "tokens": budget.get("tokens")},
         "energy": energy,
+        "role_reversal": role_reversal,
         "roster": {
             team: [
                 {

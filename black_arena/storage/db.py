@@ -361,6 +361,15 @@ class Database:
             except sqlite3.OperationalError:
                 pass
             self._conn.execute("PRAGMA user_version=5")
+        if version < 6:
+            # v0.8.4 migration: per-match action protocol research metrics;
+            # additive, preserves every v0.8.3 database and endpoint intact
+            try:
+                self._conn.execute(
+                    "ALTER TABLE matches ADD COLUMN protocol_metrics TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
+            self._conn.execute("PRAGMA user_version=6")
         # busy timeout for concurrent access (Phase 1)
         self._conn.execute("PRAGMA busy_timeout=10000")
         self._conn.commit()

@@ -12,10 +12,16 @@ from .state import (ArenaState, VIS_PUBLIC, VIS_TEAM, VIS_HOLDER,
                     holder_location as _holder_location, DOC_KINDS)
 
 
-def build_projection(state: ArenaState, agent_id: str, scenario_doc: Optional[dict] = None) -> dict:
+def build_projection(state: ArenaState, agent_id: str, scenario_doc: Optional[dict] = None,
+                     policy: Optional[dict] = None) -> dict:
+    """policy (v0.8.4, all optional, defaults preserve v0.8.3 behavior):
+    notebook_window (12), messages_window (15), artifact_content_chars
+    (unlimited), compact_map (False). Recorded in the match config so
+    context-management choices are visible in research reports."""
     agent = state.agents.get(agent_id)
     if agent is None:
         return {"error": f"unknown agent '{agent_id}'"}
+    policy = policy or {}
 
     proj = {
         "you": {
@@ -33,16 +39,17 @@ def build_projection(state: ArenaState, agent_id: str, scenario_doc: Optional[di
             "max_turns": state.max_turns,
             "phase": state.phase,
         },
-        "map": _visible_map(state, agent),
+        "map": _visible_map(state, agent, compact=bool(policy.get("compact_map"))),
         "your_facts": [state.facts[f].to_dict() for f in agent.facts if f in state.facts],
-        "notebook": list(agent.notebook[-12:]),
-        "perceived_artifacts": _perceived_artifacts(state, agent),
+        "notebook": list(agent.notebook[-int(policy.get("notebook_window", 12)):]),
+        "perceived_artifacts": _perceived_artifacts(state, agent,
+                                                    content_chars=policy.get("artifact_content_chars")),
         "rumors_heard": [r.to_dict() for r in state.rumors.values()
                          if agent.id in r.shared_with or r.origin_agent == agent.id],
         "messages_for_you": [m for m in state.messages[-40:]
                              if (m.get("to") == agent.id and m.get("channel") == "direct")
                              or (m.get("channel") == "team" and m.get("team") == agent.team)
-                             or m.get("channel") == "public"][-15:],
+                             or m.get("channel") == "public"][-int(policy.get("messages_window", 15)):],
         "open_offers_to_you": [o.to_dict() for o in state.offers.values()
                                if o.to_agent == agent.id and o.status == "open"
                                and state.turn <= o.expires_turn],
@@ -65,6 +72,10 @@ def build_projection(state: ArenaState, agent_id: str, scenario_doc: Optional[di
         "agents_seen": _agents_seen(state, agent),
         "objectives": _objectives_for(state, agent, scenario_doc),
         "witness_notice": _witness_notices(state, agent),
+        # v0.8.4: honest repetition feedback — what already produced information
+        # or state change, what did not, and current seal status. Never instructs
+        # the agent to change strategy; the decision stays the agent's own.
+        "recent_actions_summary": _recent_actions_summary(state, agent),
     }
     return proj
 
@@ -74,12 +85,15 @@ def _team_of(state: ArenaState, agent_id: str) -> str:
     return a.team if a else ""
 
 
-def _visible_map(state: ArenaState, agent) -> list:
+def _visible_map(state: ArenaState, agent, compact: bool = False) -> list:
     out = []
     here = agent.location
     here_conns = state.locations.get(here, {}).get("connections", [])
     for lid, loc in state.locations.items():
-        entry = {"id": lid, "name": loc.get("name", lid), "zone": loc.get("zone", "")}
+        if compact:
+            entry = {"id": lid}
+        else:
+            entry = {"id": lid, "name": loc.get("name", lid), "zone": loc.get("zone", "")}
         if lid == here:
             entry["here"] = True
         elif lid in here_conns:
@@ -88,7 +102,8 @@ def _visible_map(state: ArenaState, agent) -> list:
     return out
 
 
-def _perceived_artifacts(state: ArenaState, agent) -> list:
+def _perceived_artifacts(state: ArenaState, agent,
+                         content_chars=None) -> list:
     out = []
     for art in state.artifacts.values():
         if art.destroyed:
@@ -116,6 +131,10 @@ def _perceived_artifacts(state: ArenaState, agent) -> list:
             content = art.content[:cut] + ("…[partially perceived document]" if cut < len(art.content) else "")
         elif knows:
             content = art.content
+        if content and content_chars is not None and int(content_chars) > 0 \
+                and len(content) > int(content_chars):
+            content = content[:int(content_chars)] + \
+                "…[content truncated by context policy; content_sha256 available in inspection]"
         trust_here = None
         if art.kind != "resource_chit":
             trust_here = None
@@ -160,6 +179,56 @@ def _agents_seen(state: ArenaState, agent) -> list:
             entry.update({"location": None, "presence": "unknown"})
         out.append(entry)
     return out
+
+
+def _recent_actions_summary(state: ArenaState, agent) -> dict:
+    """Derived from the agent's own recorded action history + current state.
+    Reports repetition honestly: which targets were already inspected (and
+    whether anything NEW resulted), how often the same action was repeated,
+    current seal status and its expiry, and the no-new-information streak.
+    Purely informational — the arena never tells the agent what to do."""
+    from .state import holder_location as _hl
+    history = list(agent.action_history[-30:])
+    per_target = {}
+    for h in history:
+        verb = h.get("verb")
+        params = h.get("params") or {}
+        tgt = params.get("target") or params.get("to") or params.get("artifact") or ""
+        if verb in ("inspect", "investigate", "move", "seal", "defend") and tgt:
+            e = per_target.setdefault(tgt, {"verb": verb, "turns": [], "new_info_turns": []})
+            e["turns"].append(h.get("turn"))
+            e["result"] = h.get("result")
+            if h.get("new_info"):
+                e["new_info_turns"].append(h.get("turn"))
+    out = {}
+    for tgt, e in per_target.items():
+        entry = {"verb": e["verb"], "times": len(e["turns"]),
+                 "turns": e["turns"][-5:],
+                 "last_result": e.get("result", "")}
+        if e["new_info_turns"]:
+            entry["last_new_information_turn"] = e["new_info_turns"][-1]
+            entry["note"] = ("produced new information" if e["new_info_turns"][-1] == e["turns"][-1]
+                             else f"no new information since turn {e['new_info_turns'][-1]}")
+        elif len(e["turns"]) > 1:
+            entry["note"] = f"repeated {len(e['turns'])}x with no recorded new information"
+        out[tgt] = entry
+    seals = {}
+    for aid, art in state.artifacts.items():
+        if art.sealed and (art.owner_team == agent.team or agent.id in art.discovered_by
+                           or art.holder == agent.id):
+            seals[aid] = {"sealed": True,
+                          "sealed_until_turn": art.sealed_until or None,
+                          "note": (f"seal active until turn {art.sealed_until}"
+                                   if art.sealed_until else "seal active")}
+    streak = 0
+    for h in reversed(history):
+        if h.get("result", "").startswith("accepted") and not h.get("new_info"):
+            streak += 1
+        elif h.get("result", "").startswith("accepted"):
+            break
+    return {"recent_targets": out, "seal_status": seals,
+            "actions_since_new_information": streak,
+            "note": "repetition is permitted — this summary only reports observed effects"}
 
 
 def _known_exposures(state: ArenaState, agent) -> list:

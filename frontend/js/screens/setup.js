@@ -28,11 +28,12 @@ function isFixture(e) {
 }
 
 export async function renderSetup(container) {
-  const [{ endpoints }, { scenarios }, { agents }, meta] = await Promise.all([
+  const [{ endpoints }, { scenarios }, { agents }, meta, protoRes] = await Promise.all([
     api.get("/api/endpoints"),
     api.get("/api/scenarios"),
     api.get("/api/agents"),
     api.get("/api/meta"),
+    api.get("/api/protocols").catch(() => ({ protocols: [{ name: "auto", description: "deterministic detection" }] })),
   ]);
   const modes = meta.modes || [];
   const body = el("div", { class: "screen-body" });
@@ -56,10 +57,48 @@ export async function renderSetup(container) {
     : (realEndpoints[0]?.id ?? "");
   const defOrangeEp = saved.orange_ep && epById[saved.orange_ep] ? saved.orange_ep
     : (realEndpoints[1]?.id ?? realEndpoints[0]?.id ?? "");
-  const defPurpleRole = saved.purple_role && agentById[saved.purple_role] ? saved.purple_role
-    : (agentById["agt_pip_hunter"] ? "agt_pip_hunter" : (agents[0]?.id ?? ""));
-  const defOrangeRole = saved.orange_role && agentById[saved.orange_role] ? saved.orange_role
-    : (agentById["agt_brass_guardian"] ? "agt_brass_guardian" : (agents[0]?.id ?? ""));
+  // v0.8.4: role defaults DERIVE FROM THE SELECTED SCENARIO. The old build
+  // hardcoded Hunter->purple / Guardian->orange, which contradicts scenarios
+  // authored the other way round (hvgrd_glass_key: purple GUARDIAN protects,
+  // orange HUNTER acquires) — agents were told to fight their own objectives.
+  let scenarioDoc = null;            // selected scenario definition
+  let roleTouched = { purple: !!saved.purple_role, orange: !!saved.orange_role };
+  const OFFENSIVE_ROLES = ["hunter", "infiltrator", "ghost", "spy", "scout", "saboteur", "operative"];
+  const PROTECTIVE_ROLES = ["guardian", "sentinel", "defender", "warden", "keeper"];
+  function templateForRole(role) {
+    const rid = (role || "").toLowerCase();
+    if (!rid) return "";
+    const exact = agents.find((a) => (a.role_id || (a.definition || {}).role || "").toLowerCase() === rid);
+    if (exact) return exact.id;
+    const fam = OFFENSIVE_ROLES.includes(rid) ? OFFENSIVE_ROLES
+      : PROTECTIVE_ROLES.includes(rid) ? PROTECTIVE_ROLES : null;
+    if (fam) {
+      for (const cand of fam) {
+        const t = agents.find((a) => (a.role_id || (a.definition || {}).role || "").toLowerCase() === cand);
+        if (t) return t.id;
+      }
+    }
+    return agentById["agt_pip_hunter"] ? "agt_pip_hunter" : (agents[0]?.id ?? "");
+  }
+  function authoredRolesFor(team) {
+    const set = ((scenarioDoc || {}).agents || []).filter((a) => a.team === team)
+      .map((a) => (a.role || "").toLowerCase()).filter(Boolean);
+    return set;
+  }
+  async function applyScenarioDerivedRoles() {
+    if (!scenarioSelect.value) return;
+    try {
+      const res = await api.get(`/api/scenarios/${scenarioSelect.value}`);
+      scenarioDoc = res.scenario.definition;
+    } catch (_) { scenarioDoc = null; return; }
+    for (const team of ["purple", "orange"]) {
+      if (roleTouched[team]) continue;   // an explicit operator choice wins
+      const authored = authoredRolesFor(team);
+      if (!authored.length) continue;
+      const def = templateForRole(authored[0]);
+      if (def) (team === "purple" ? purpleRole : orangeRole).value = def;
+    }
+  }
   const defMode = saved.mode && modes.some((m) => m.id === saved.mode)
     ? saved.mode : "hunter_vs_guardian";
   const defExecMode = saved.execution_mode || "";
@@ -90,11 +129,15 @@ export async function renderSetup(container) {
   }
   fillScenarios(defMode, saved.scenario);
   modeSelect.value = defMode;
+  // defaults are applied after the controls exist (post-declaration bootstrap)
   modeSelect.addEventListener("change", () => {
     // changing the competition mode updates the compatible scenario list;
     // other selections are preserved (never silently replaced)
     fillScenarios(modeSelect.value, saved.scenario);
-    persistAndInvalidate();
+    applyScenarioDerivedRoles().then(persistAndInvalidate);
+  });
+  scenarioSelect.addEventListener("change", () => {
+    applyScenarioDerivedRoles().then(persistAndInvalidate);
   });
 
   // ---- controls
@@ -114,8 +157,10 @@ export async function renderSetup(container) {
   orangeModel.value = saved.orange_model || "";
   const purpleRole = el("select", { id: "su-purple-role", class: "input" }, roleOptions());
   const orangeRole = el("select", { id: "su-orange-role", class: "input" }, roleOptions());
-  purpleRole.value = defPurpleRole;
-  orangeRole.value = defOrangeRole;
+  purpleRole.value = (saved.purple_role && agentById[saved.purple_role])
+    ? saved.purple_role : (purpleRole.options[0]?.value ?? "");
+  orangeRole.value = (saved.orange_role && agentById[saved.orange_role])
+    ? saved.orange_role : (orangeRole.options[0]?.value ?? "");
   const seedIn = el("input", { id: "su-seed", type: "number", value: saved.seed ?? 42,
                                class: "input", style: { width: "90px" },
                                title: "deterministic scenario seed — used exactly as requested" });
@@ -135,6 +180,34 @@ export async function renderSetup(container) {
   const energyNote = el("div", { id: "su-energy-note", class: "muted",
     style: { fontSize: "11px", marginTop: "6px" } },
     "Energy telemetry is optional. Leave unchecked unless a physical measurement source is configured — otherwise matches report UNAVAILABLE honestly.");
+
+  // v0.8.4: action protocol selection — lets ALS-specialized models speak
+  // their established tool syntax instead of being instructed in Meridian
+  // syntax with a parser bolted on. Instructions follow the selection.
+  const protocols = protoRes.protocols || [{ name: "auto", description: "deterministic detection" }];
+  const protoOptions = () => protocols.map((p) =>
+    el("option", { value: p.name, title: p.description || "" },
+      p.name === "auto" ? "auto (deterministic detection)" : p.name));
+  const purpleProto = el("select", { id: "su-purple-proto", class: "input",
+    title: "action protocol for the purple model — its instructions and examples will use this format" },
+    protoOptions());
+  const orangeProto = el("select", { id: "su-orange-proto", class: "input",
+    title: "action protocol for the orange model — its instructions and examples will use this format" },
+    protoOptions());
+  purpleProto.value = saved.purple_protocol || "auto";
+  orangeProto.value = saved.orange_protocol || "auto";
+  purpleProto.addEventListener("change", persistAndInvalidate);
+  orangeProto.addEventListener("change", persistAndInvalidate);
+
+  // v0.8.4: deliberate role reversal — an explicitly validated mechanism.
+  const reversalIn = el("input", { type: "checkbox", id: "su-role-reversal" });
+  reversalIn.checked = !!saved.role_reversal;
+  const reversalNote = el("span", { class: "muted", style: { fontSize: "11px" } },
+    "deliberate role reversal — remaps objectives, intelligence, artifact ownership/placement and team metadata (validated by preflight; unsafe scenarios are rejected)");
+  reversalIn.addEventListener("change", persistAndInvalidate);
+
+  const timeoutNote = el("div", { class: "muted", style: { fontSize: "11px", marginTop: "4px" } },
+    "inference timeout defaults to 1800 s (application + per endpoint) for slow local models — configurable in Settings and Models & Endpoints; discovery probes keep short independent timeouts.");
 
   const restoreWarn = el("div", { id: "su-restore-warn", class: "log-code",
     style: { display: saved._restore_error ? "block" : "none", color: "#EF4444",
@@ -175,6 +248,8 @@ export async function renderSetup(container) {
       seed: parseInt(seedIn.value, 10), actions: parseInt(actionsIn.value, 10) || 120,
       tokens: parseInt(tokensIn.value, 10) || 40000, energy: energyIn.checked,
       execution_mode: execModeSel.value,
+      purple_protocol: purpleProto.value, orange_protocol: orangeProto.value,
+      role_reversal: reversalIn.checked,
     };
   }
   let preflightFP = saved.preflight_fingerprint || "";
@@ -193,12 +268,17 @@ export async function renderSetup(container) {
     invalidationNote.textContent = `⚠ ${reason} — the previous preflight no longer matches; run preflight validation again before starting.`;
   }
 
-  function persistAndInvalidate() {
-    invalidatePreflight("configuration changed");
+  function persistSilent() {
     const cfg = readConfig();
     localStorage.setItem(STORE_KEY, JSON.stringify({ ...cfg,
       preflight_fingerprint: preflightFP, validated_config: preflightConfig }));
   }
+  function persistAndInvalidate() {
+    invalidatePreflight("configuration changed");
+    persistSilent();
+  }
+  purpleRole.addEventListener("change", () => { roleTouched.purple = true; persistAndInvalidate(); });
+  orangeRole.addEventListener("change", () => { roleTouched.orange = true; persistAndInvalidate(); });
   for (const [key, ctl] of Object.entries(FIELDS)) {
     ctl.addEventListener("change", () => {
       if (key === "purple_ep" || key === "orange_ep") {
@@ -239,6 +319,9 @@ export async function renderSetup(container) {
 
   refreshModelList("purple", purpleEp, purpleModel);
   refreshModelList("orange", orangeEp, orangeModel);
+  // v0.8.4 bootstrap: apply scenario-derived role defaults once all controls
+  // exist, then record them; any later change invalidates the preflight
+  applyScenarioDerivedRoles().then(() => { persistSilent(); });
 
 
   // ---- no-real-endpoint gating (Defect A): live competition cannot start
@@ -297,6 +380,15 @@ export async function renderSetup(container) {
         el("label", { class: "mono", style: { fontSize: "11px", minWidth: "70px" } }, "orange role"),
         orangeRole),
       el("div", { class: "field-row", style: { marginTop: "8px" } },
+        el("label", { class: "mono", style: { fontSize: "11px", minWidth: "70px" } }, "purple protocol"),
+        purpleProto,
+        el("label", { class: "mono", style: { fontSize: "11px", minWidth: "70px" } }, "orange protocol"),
+        orangeProto),
+      el("div", { class: "field-row", style: { marginTop: "8px", alignItems: "center" } },
+        el("label", { class: "mono", style: { fontSize: "12px" } },
+          reversalIn, " "), reversalNote),
+      timeoutNote,
+      el("div", { class: "field-row", style: { marginTop: "8px" } },
         actionsIn,
         el("span", { class: "muted mono", style: { fontSize: "11px" } }, "actions"),
         tokensIn,
@@ -341,11 +433,16 @@ export async function renderSetup(container) {
       seed: cfg.seed,
       budget,
       energy: cfg.energy,
+      role_reversal: cfg.role_reversal || undefined,
       roster: {
         purple: { agents: [{ template_id: cfg.purple_role, id: "p1",
-                             endpoint_id: cfg.purple_ep, model: cfg.purple_model, budget }] },
+                             endpoint_id: cfg.purple_ep, model: cfg.purple_model,
+                             protocol: cfg.purple_protocol !== "auto" ? cfg.purple_protocol : undefined,
+                             budget }] },
         orange: { agents: [{ template_id: cfg.orange_role, id: "o1",
-                             endpoint_id: cfg.orange_ep, model: cfg.orange_model, budget }] },
+                             endpoint_id: cfg.orange_ep, model: cfg.orange_model,
+                             protocol: cfg.orange_protocol !== "auto" ? cfg.orange_protocol : undefined,
+                             budget }] },
       },
     };
   }
@@ -399,6 +496,23 @@ export async function renderSetup(container) {
     const p = epById[cfg.purple_ep], o = epById[cfg.orange_ep];
     if (!cfg.execution_mode) { toast("select an execution mode first", "error"); return; }
     if (!preflightFP) { toast("run preflight validation first — the start button should already be disabled", "error"); return; }
+    // v0.8.4: the dialog shows each faction's ACTUAL objective from the
+    // (possibly reversed) scenario — never merely the selected role.
+    let objectives = { purple: [], orange: [] };
+    let scenDef = null;
+    try {
+      const res = await api.get(`/api/scenarios/${cfg.scenario}`);
+      scenDef = res.scenario.definition;
+      const owners = cfg.role_reversal ? { purple: "orange", orange: "purple" } : { purple: "purple", orange: "orange" };
+      for (const ob of (scenDef.objectives || [])) {
+        const t = Object.entries(owners).find(([, ow]) => ow === ob.owner)?.[0];
+        if (t) objectives[t].push(ob);
+      }
+    } catch (_) { /* objectives unavailable — dialog still shows roles */ }
+    const objLines = (team) => objectives[team].length
+      ? objectives[team].map((ob) => el("div", { style: { fontSize: "11.5px", fontFamily: "var(--mono)", marginTop: "3px" } },
+        `◦ ${ob.description || ob.type}${cfg.role_reversal ? " (remapped by deliberate reversal)" : ""}`))
+      : [el("div", { class: "muted", style: { fontSize: "11px" } }, "(scenario declares no explicit objectives for this faction)")];
     const faction = (team, e, model, roleId, epErr) => {
       const agent = agentById[roleId];
       const isFix = !e || isFixture(e);
@@ -406,6 +520,7 @@ export async function renderSetup(container) {
       const statusText = epErr ? "ENDPOINT MISSING"
         : isFix ? "MOCK INFERENCE FIXTURE — NOT REAL AI"
         : "real inference endpoint — verified in preflight";
+      const authored = (authoredRolesFor(team)).join(", ") || "—";
       return el("div", { class: `panel ${team === "purple" ? "purple" : ""}`,
         style: { borderColor: team === "purple" ? "#A78BFA" : "#FB923C", marginBottom: "8px" } },
         el("div", { class: "panel-title", style: { color: team === "purple" ? "#C4B5FD" : "#FDBA74" } },
@@ -415,6 +530,9 @@ export async function renderSetup(container) {
            ["endpoint type", e ? e.kind : "—"],
            ["model identifier", isFix ? "(fixture — no real model)" : (model || "(BLANK — will be rejected)")],
            ["agent role", agent ? `${agent.id} · ${agent.role_id || (agent.definition || {}).role || agent.name}` : roleId],
+           ["scenario-authored role for this faction", authored],
+           ["action protocol", team === "purple" ? cfg.purple_protocol : cfg.orange_protocol],
+           ["FACTION OBJECTIVE", el("div", {}, ...objLines(team))],
            ["inference verification", el("span", { style: { color: statusColor } }, statusText)]]));
     };
     const cls = cfg.execution_mode === "live" ? "live_inference"
@@ -424,10 +542,27 @@ export async function renderSetup(container) {
       ? el("div", { style: { color: "#FBBF24", fontSize: "13px", margin: "8px 0", border: "1px solid #FBBF24", padding: "6px 8px" } },
           "⚠ FIXTURE COMPETITION — participants are labeled testing fixtures, NOT real AI. This match will be recorded as mock_inference_fixture and titled accordingly.")
       : null;
+    const warnReversal = cfg.role_reversal
+      ? el("div", { style: { color: "#FBBF24", fontSize: "13px", margin: "8px 0", border: "1px solid #FBBF24", padding: "6px 8px" } },
+          "⚠ DELIBERATE ROLE REVERSAL — the scenario's objectives, intelligence, artifact ownership, starting positions and team metadata are remapped between purple and orange. Preflight has validated this configuration; the reversed objectives are shown above.")
+      : null;
+    const warnRoleConflict = (() => {
+      const fam = (r) => PROTECTIVE_ROLES.includes(r) ? "protective"
+        : OFFENSIVE_ROLES.includes(r) ? "offensive" : null;
+      const pAuth = authoredRolesFor("purple")[0], oAuth = authoredRolesFor("orange")[0];
+      const pTpl = (agentById[cfg.purple_role]?.role_id || "").toLowerCase();
+      const oTpl = (agentById[cfg.orange_role]?.role_id || "").toLowerCase();
+      const conflict = (a, t) => a && t && fam(a) === "protective" && fam(t) !== "protective";
+      if (!cfg.role_reversal && (conflict(pAuth, pTpl) || conflict(oAuth, oTpl))) {
+        return el("div", { style: { color: "#EF4444", fontSize: "13px", margin: "8px 0", border: "1px solid #EF4444", padding: "6px 8px" } },
+          "✗ ROLE/OBJECTIVE CONTRADICTION — a faction's selected archetype fights its scenario objective. Preflight would reject this: choose compatible roles or enable deliberate role reversal.");
+      }
+      return null;
+    })();
     const modal = openModal("confirm competition startup", el("div", {},
       faction("purple", p, cfg.purple_model, cfg.purple_role, !p),
       faction("orange", o, cfg.orange_model, cfg.orange_role, !o),
-      warnFix,
+      warnFix, warnReversal, warnRoleConflict,
       el("div", { class: "panel" },
         el("div", { class: "panel-title" }, "COMPETITION"),
         el("div", { class: "panel-body kv" },
@@ -436,6 +571,7 @@ export async function renderSetup(container) {
            ["requested seed", cfg.seed],
            ["action budget", cfg.actions],
            ["token budget", cfg.tokens],
+           ["role reversal", cfg.role_reversal ? "DELIBERATE (validated remap)" : "no"],
            ["energy telemetry", cfg.energy ? "requested (reports measured/unavailable honestly)" : "disabled — UNAVAILABLE honestly"],
            ["execution classification", el("span", { style: { color: cls === "live_inference" ? "#4ADE80" : "#FBBF24" } }, cls)],
            ["validated fingerprint", el("span", { class: "mono", style: { color: "#4ADE80" } },

@@ -42,6 +42,70 @@ export async function renderArchitecture(container) {
   const stage = el("div", { id: "arch-stage" });
   body.append(stage);
 
+  // v0.8.4: interactive camera for substantial graphical topology views —
+  // the same navigation model as the Command Center arena (drag pan,
+  // cursor-centered wheel zoom, fit all, reset view, camera lock).
+  let cam = { x: 0, y: 0, scale: 1, locked: false };
+  let archWrap = null;
+  function archApply() {
+    if (!archWrap) return;
+    archWrap.style.transform =
+      `translate(${cam.x}px, ${cam.y}px) scale(${cam.scale})`;
+  }
+  function archFit() {
+    if (!archWrap || !stage.clientWidth) return;
+    const nodes = [...archWrap.querySelectorAll("[data-nx]")];
+    if (!nodes.length) { cam = { x: 0, y: 0, scale: 1, locked: cam.locked }; archApply(); return; }
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    const w = stage.clientWidth, h = stage.clientHeight;
+    for (const n of nodes) {
+      const nx = parseFloat(n.dataset.nx) / 100, ny = parseFloat(n.dataset.ny) / 100;
+      x0 = Math.min(x0, nx * w); x1 = Math.max(x1, nx * w);
+      y0 = Math.min(y0, ny * h); y1 = Math.max(y1, ny * h);
+    }
+    const pad = 60;
+    const s = Math.min(3, Math.max(0.4, Math.min((w - pad * 2) / Math.max(1, x1 - x0 + 1),
+      (h - pad * 2) / Math.max(1, y1 - y0 + 1))));
+    cam.scale = s;
+    cam.x = w / 2 - ((x0 + x1) / 2) * s;
+    cam.y = h / 2 - ((y0 + y1) / 2) * s;
+    archApply();
+  }
+  function wireArchNav(container) {
+    container.style.cursor = "grab";
+    container.addEventListener("mousedown", (e) => {
+      if (cam.locked) return;
+      const sx = e.clientX, sy = e.clientY, ox = cam.x, oy = cam.y;
+      const move = (ev) => { cam.x = ox + (ev.clientX - sx); cam.y = oy + (ev.clientY - sy); archApply(); };
+      const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+      window.addEventListener("mousemove", move);
+      window.addEventListener("mouseup", up);
+    });
+    container.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      if (cam.locked) return;
+      const r = container.getBoundingClientRect();
+      const cx = e.clientX - r.left, cy = e.clientY - r.top;
+      const f = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+      const s = Math.min(4, Math.max(0.35, cam.scale * f));
+      cam.x = cx - ((cx - cam.x) / cam.scale) * s;
+      cam.y = cy - ((cy - cam.y) / cam.scale) * s;
+      cam.scale = s;
+      archApply();
+    }, { passive: false });
+  }
+  function archControls() {
+    const lock = el("button", { class: "btn small ghost-btn", title: "camera lock" }, "🔓 lock");
+    lock.addEventListener("click", () => { cam.locked = !cam.locked; lock.textContent = cam.locked ? "🔒 locked" : "🔓 lock"; });
+    return el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "8px" } },
+      el("button", { class: "btn small", onclick: () => { cam.scale = Math.min(4, cam.scale * 1.25); archApply(); } }, "＋ zoom in"),
+      el("button", { class: "btn small", onclick: () => { cam.scale = Math.max(0.35, cam.scale / 1.25); archApply(); } }, "－ zoom out"),
+      el("button", { class: "btn small", onclick: () => archFit() }, "⤢ fit all"),
+      el("button", { class: "btn small", onclick: () => { cam = { x: 0, y: 0, scale: 1, locked: cam.locked }; archApply(); } }, "⟲ reset view"),
+      lock,
+      el("span", { class: "mono muted", style: { fontSize: "10px" } }, "drag to pan · wheel to zoom"));
+  }
+
   async function draw() {
     const mid = sel.value;
     const { match } = await api.get(`/api/matches/${mid}`);
@@ -74,23 +138,32 @@ export async function renderArchitecture(container) {
             && prov.agents[a.id].inference === "mock_inference_fixture")
             ? el("span", { class: "chip orange" }, "fixture") : null),
         el("div", { class: "panel-body" },
-          el("div", { style: { position: "relative", height: "220px",
+          el("div", { style: { position: "relative", height: "220px", overflow: "hidden",
               background: "radial-gradient(circle at 50% 40%, #11161D, #05070A)" } },
-            agents.map((a, i) => {
-              const p = pos[i] || { x: 50, y: 50 };
-              const act = activity[a.id] || {};
-              return el("div", { title: `${a.id} · actions ${act.actions} · rejected ${act.rejected} · inference ${act.inference}`,
-                style: { position: "absolute", left: p.x + "%", top: p.y + "%",
-                  transform: "translate(-50%,-50%)", textAlign: "center" } },
-                el("div", { class: "chip " + (act.suspended ? "" : color === "#8B5CF6" ? "purple" : "orange"),
-                  style: { boxShadow: act.actions ? `0 0 14px ${color}` : "none" } },
-                  a.id.slice(0, 10)),
-                el("div", { class: "mono muted", style: { fontSize: "10px" } },
-                  `${act.actions}✓ ${act.rejected}✗`));
-            }))));
+            el("div", { style: { position: "absolute", inset: "0", transformOrigin: "0 0",
+                willChange: "transform" }, class: "arch-cam-wrap" },
+              agents.map((a, i) => {
+                const p = pos[i] || { x: 50, y: 50 };
+                const act = activity[a.id] || {};
+                return el("div", { "data-nx": String(p.x), "data-ny": String(p.y),
+                  title: `${a.id} · actions ${act.actions} · rejected ${act.rejected} · inference ${act.inference}`,
+                  style: { position: "absolute", left: p.x + "%", top: p.y + "%",
+                    transform: "translate(-50%,-50%)", textAlign: "center" } },
+                  el("div", { class: "chip " + (act.suspended ? "" : color === "#8B5CF6" ? "purple" : "orange"),
+                    style: { boxShadow: act.actions ? `0 0 14px ${color}` : "none" } },
+                    a.id.slice(0, 10)),
+                  el("div", { class: "mono muted", style: { fontSize: "10px" } },
+                    `${act.actions}✓ ${act.rejected}✗`));
+              }))),
+          archControls()));
       cols.push(box);
     }
     stage.append(el("div", { style: { display: "flex", gap: "14px", flexWrap: "wrap" } }, cols));
+    // v0.8.4: wire camera navigation onto each topology stage
+    for (const holder of stage.querySelectorAll("[style*='radial-gradient']")) {
+      const wrapEl = holder.querySelector(".arch-cam-wrap");
+      if (wrapEl) { archWrap = wrapEl; wireArchNav(holder); }
+    }
     const box = el("div", { class: "panel-body log-code",
                             style: { maxHeight: "200px", overflow: "auto" } });
     const coordEvents = events.filter((e) => e.type === "world_event" &&

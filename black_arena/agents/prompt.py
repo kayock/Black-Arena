@@ -50,9 +50,11 @@ COGNITION_GUIDANCE = {
 
 
 def build_prompt(agent_cfg: dict, state: ArenaState, agent_id: str,
-                 lessons: Optional[list] = None, max_chars: int = 24000) -> list:
+                 lessons: Optional[list] = None, max_chars: int = 24000,
+                 protocol: str = "meridian_native",
+                 policy: Optional[dict] = None) -> list:
     """Returns chat messages [{"role": ..., "content": ...}]."""
-    proj = build_projection(state, agent_id)
+    proj = build_projection(state, agent_id, policy=policy or None)
     persona = agent_cfg.get("persona") or ""
     strategy = agent_cfg.get("strategy") or ""
     permitted = state.agents[agent_id].permitted_actions
@@ -106,18 +108,46 @@ def build_prompt(agent_cfg: dict, state: ArenaState, agent_id: str,
         memory_block += "\n".join([f"- {l.get('line')}  (falsifier: {l.get('falsifier') or 'none'})"
                                    for l in lessons])
 
-    contract = (
-        "\n## Output contract (mandatory)\n"
-        "Respond with ONLY one JSON object, no markdown fences, no prose:\n"
-        '{"verb": "<verb>", "params": {...}, '
-        '"note": "<short private note for your notebook, optional>", '
-        '"say": "<optional public statement recorded by the Witness>", '
-        '"plan": "<text>" or {"text": "...", "steps": ["...", ...], "status": "..."}, '
-        '"beliefs": [{"text": "...", "confidence": 0.0-1.0, "based_on": ["evidence/artifact ids"]}], '
-        '"priorities": "<current priority list, optional>"}\n'
-        "plan/beliefs/priorities are explicit GAME ARTIFACTS recorded by the arena — "
-        "they describe your strategy about the game, never anything outside it.\n"
-    )
+    # v0.8.4: the output contract follows the agent's configured action
+    # protocol. ALS text-helper models are instructed in THEIR established
+    # tool syntax, not in Meridian-native syntax with a parser bolted on.
+    from .protocols import protocol_instruction
+    game_note = ("note/say/plan/beliefs/priorities are explicit GAME ARTIFACTS "
+                 "recorded by the arena — they describe your strategy about the "
+                 "game, never anything outside it.")
+    if protocol in ("meridian_native", "auto"):
+        contract = (
+            "\n## Output contract (mandatory)\n"
+            "Respond with ONLY one JSON object, no markdown fences, no prose:\n"
+            '{"verb": "<verb>", "params": {...}, '
+            '"note": "<short private note for your notebook, optional>", '
+            '"say": "<optional public statement recorded by the Witness>", '
+            '"plan": "<text>" or {"text": "...", "steps": ["...", ...], "status": "..."}, '
+            '"beliefs": [{"text": "...", "confidence": 0.0-1.0, "based_on": ["evidence/artifact ids"]}], '
+            '"priorities": "<current priority list, optional>"}\n'
+            + game_note + "\n"
+        )
+        if protocol == "auto":
+            contract += ("Your response must contain exactly ONE action in ONE "
+                         "format; conflicting duplicate actions are rejected.\n")
+    elif protocol == "openai_tool_calls":
+        contract = (
+            "\n## Output contract (mandatory)\n"
+            "Call exactly ONE tool per turn via native tool calling "
+            "(tool_calls / function). Tool names are synthetic arena actions.\n"
+            + game_note + "\n"
+        )
+    else:
+        contract = (
+            "\n## Output contract (mandatory)\n"
+            + protocol_instruction(protocol)
+            + "\nYou may add these optional top-level keys next to the tool call:\n"
+            '{"note": "<short private note>", "say": "<optional public statement>", '
+            '"plan": "<text>" or {"text": "...", "steps": [...]}, '
+            '"beliefs": [{"text": "...", "confidence": 0.0-1.0}], '
+            '"priorities": "<current priorities>"}\n'
+            + game_note + "\n"
+        )
 
     content = "\n".join([verb_block, cognition_block, proj_block, memory_block, contract])
     if len(content) > max_chars:

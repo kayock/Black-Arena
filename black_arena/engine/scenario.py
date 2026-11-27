@@ -273,6 +273,110 @@ def initial_state_hash(doc: dict, match_id: str = "determinism_check") -> str:
     return build_initial_state(doc, match_id).state_hash()
 
 
+# ---------------------------------------------------------------------------
+# v0.8.4: role/objective consistency
+
+# Archetype families used for role/objective compatibility. "protection" is
+# the protective family; every offensive archetype (acquisition/infiltration)
+# is compatible with any other offensive archetype, but conflicts with the
+# protective family. Roles outside the table are neutral and never conflict
+# (Sandbox flexibility and intentionally asymmetric scenarios are preserved).
+ROLE_FAMILIES = {
+    "guardian": "protection", "sentinel": "protection", "defender": "protection",
+    "warden": "protection", "keeper": "protection",
+    "hunter": "acquisition", "infiltrator": "acquisition", "spy": "acquisition",
+    "scout": "acquisition", "thief": "acquisition", "smuggler": "acquisition",
+    "ghost": "infiltration", "saboteur": "infiltration", "operative": "infiltration",
+}
+
+_OPPOSITE_TEAM = {"purple": "orange", "orange": "purple"}
+
+
+def role_conflict(authored_role: str, template_role: str) -> Optional[str]:
+    """Human-readable conflict description when a roster template's archetype
+    contradicts the scenario's authored role for that team. None = compatible."""
+    fa = ROLE_FAMILIES.get((authored_role or "").strip().lower())
+    ft = ROLE_FAMILIES.get((template_role or "").strip().lower())
+    if fa is None or ft is None:
+        return None  # neutral/unknown roles are always compatible
+    if "protection" in (fa, ft) and fa != ft:
+        return (f"scenario authors team role '{authored_role}' ({fa}) but the "
+                f"selected template is '{template_role}' ({ft}) — objectives would "
+                "contradict the agent's persona")
+    return None
+
+
+def role_reversal_rejected(doc: dict) -> Optional[str]:
+    """Reason a scenario cannot support deliberate role reversal, or None."""
+    if doc.get("role_reversal_safe") is False:
+        return (f"scenario '{doc.get('id')}' declares itself unsafe for role "
+                "reversal (role_reversal_safe: false)")
+    teams = set()
+    for a in (doc.get("agents") or []):
+        teams.add(a.get("team"))
+    if not teams <= {"purple", "orange"}:
+        return ("scenario has agents on teams other than purple/orange — "
+                "reversal remapping is not defined")
+    return None
+
+
+def apply_role_reversal(doc: dict) -> dict:
+    """Deliberately reverse roles and objectives between purple and orange.
+
+    Deterministic and generic: the authored cast trades sides, and every
+    team-keyed assignment follows — objective ownership, intelligence (facts),
+    artifact ownership and initial placement, team display metadata. Agent ids
+    are preserved so all references (holders, information lists, scoring
+    provenance) stay valid; capabilities and personal intel travel with each
+    swapped agent by construction. Authorized only for scenarios that do not
+    declare themselves unsafe; callers must validate with
+    role_reversal_rejected() first and record the decision."""
+    import copy
+    eff = copy.deepcopy(doc)
+    # original team start locations for artifact relocation
+    starts = {}
+    for a in (eff.get("agents") or []):
+        starts.setdefault(a.get("team"), []).append(a.get("start_location"))
+    orig_purple = list(starts.get("purple") or [])
+    orig_orange = list(starts.get("orange") or [])
+
+    def _swap_team(t):
+        return _OPPOSITE_TEAM.get(t, t)
+
+    def _relocate(loc):
+        # artifact physically moves with its (swapped) owner team, keeping
+        # relative position within the team's authored start set
+        if loc in orig_purple:
+            idx = orig_purple.index(loc)
+            dest = orig_orange
+            return dest[idx] if idx < len(dest) else (dest[0] if dest else loc)
+        if loc in orig_orange:
+            idx = orig_orange.index(loc)
+            dest = orig_purple
+            return dest[idx] if idx < len(dest) else (dest[0] if dest else loc)
+        return loc
+
+    for a in (eff.get("agents") or []):
+        a["team"] = _swap_team(a.get("team"))
+    for o in (eff.get("objectives") or []):
+        o["owner"] = _swap_team(o.get("owner"))
+    for f in (eff.get("facts") or []):
+        f["team"] = _swap_team(f.get("team"))
+    for art in ((eff.get("world") or {}).get("artifacts") or []):
+        art["owner_team"] = _swap_team(art.get("owner_team"))
+        new_loc = _relocate(art.get("location"))
+        if new_loc != art.get("location"):
+            art["location"] = new_loc
+            h = art.get("holder")
+            if isinstance(h, str) and h.startswith("loc:"):
+                art["holder"] = "loc:" + new_loc
+    teams_meta = eff.get("teams") or {}
+    pn, on = teams_meta.get("purple"), teams_meta.get("orange")
+    if isinstance(pn, dict) and isinstance(on, dict):
+        pn["name"], on["name"] = on.get("name"), pn.get("name")
+    return eff
+
+
 def resolve_effective_scenario(doc: dict, roster: dict) -> dict:
     """Merge match rosters into a scenario, producing the effective agent set.
 
