@@ -1,0 +1,547 @@
+.............Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Exception in thread match-match_1e6fce18129a144d:
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 404, in _run
+    self.recorder.emit(E.E_MATCH_TERMINATED, "system",
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Exception in thread match-match_88f8188b1e1a7043:
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 404, in _run
+    self.recorder.emit(E.E_MATCH_TERMINATED, "system",
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+.......s.......----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 33246)
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 766, in __init__
+    self.handle()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 440, in handle
+    self.handle_one_request()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 428, in handle_one_request
+    method()
+  File "/home/z/my-project/v084/baseline/tests/mocks.py", line 125, in do_POST
+    self.wfile.write(body)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+...........Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Exception in thread match-match_4705aaac3fcdcf83:
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 404, in _run
+    self.recorder.emit(E.E_MATCH_TERMINATED, "system",
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+..........Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Exception in thread match-match_c8d885fc989b513e:
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 404, in _run
+    self.recorder.emit(E.E_MATCH_TERMINATED, "system",
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+.......................................----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 58314)
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 766, in __init__
+    self.handle()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 440, in handle
+    self.handle_one_request()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 428, in handle_one_request
+    method()
+  File "/home/z/my-project/v084/baseline/tests/mocks.py", line 125, in do_POST
+    self.wfile.write(body)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 58322)
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 766, in __init__
+    self.handle()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 440, in handle
+    self.handle_one_request()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 428, in handle_one_request
+    method()
+  File "/home/z/my-project/v084/baseline/tests/mocks.py", line 125, in do_POST
+    self.wfile.write(body)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 56318)
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 766, in __init__
+    self.handle()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 440, in handle
+    self.handle_one_request()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 428, in handle_one_request
+    method()
+  File "/home/z/my-project/v084/baseline/tests/mocks.py", line 125, in do_POST
+    self.wfile.write(body)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 56324)
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 766, in __init__
+    self.handle()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 440, in handle
+    self.handle_one_request()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 428, in handle_one_request
+    method()
+  File "/home/z/my-project/v084/baseline/tests/mocks.py", line 125, in do_POST
+    self.wfile.write(body)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 56328)
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 766, in __init__
+    self.handle()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 440, in handle
+    self.handle_one_request()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 428, in handle_one_request
+    method()
+  File "/home/z/my-project/v084/baseline/tests/mocks.py", line 125, in do_POST
+    self.wfile.write(body)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+----------------------------------------
+Exception occurred during processing of request from ('127.0.0.1', 56334)
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 697, in process_request_thread
+    self.finish_request(request, client_address)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 362, in finish_request
+    self.RequestHandlerClass(request, client_address, self)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 766, in __init__
+    self.handle()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 440, in handle
+    self.handle_one_request()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/http/server.py", line 428, in handle_one_request
+    method()
+  File "/home/z/my-project/v084/baseline/tests/mocks.py", line 125, in do_POST
+    self.wfile.write(body)
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/socketserver.py", line 845, in write
+    self._sock.sendall(b)
+BrokenPipeError: [Errno 32] Broken pipe
+----------------------------------------
+...Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Exception in thread match-match_08c93abf91d8a183:
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 404, in _run
+    self.recorder.emit(E.E_MATCH_TERMINATED, "system",
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+................................................................................../home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/unittest/case.py:589: ResourceWarning: unclosed <socket.socket fd=3, family=2, type=1, proto=0, laddr=('127.0.0.1', 34437)>
+  if method() is not None:
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.....................Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 437, in _loop
+    self.state, _ = ACT.Reducer.apply_world_event(
+    ^^^^^^^^^^^^^
+ValueError: too many values to unpack (expected 2)
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 458, in _loop
+    self._step_agent(agent_id, turn)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 533, in _step_agent
+    done = self._fed_remote_turn(agent_id, agent, policy, turn, binding, messages)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 873, in _fed_remote_turn
+    self.recorder.emit(E.E_MODEL_ERROR, agent_id, turn, {
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Exception in thread match-match_b866719ca6ed6e94:
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 458, in _loop
+    self._step_agent(agent_id, turn)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 533, in _step_agent
+    done = self._fed_remote_turn(agent_id, agent, policy, turn, binding, messages)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 873, in _fed_remote_turn
+    self.recorder.emit(E.E_MODEL_ERROR, agent_id, turn, {
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 404, in _run
+    self.recorder.emit(E.E_MATCH_TERMINATED, "system",
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 437, in _loop
+    self.state, _ = ACT.Reducer.apply_world_event(
+    ^^^^^^^^^^^^^
+ValueError: too many values to unpack (expected 2)
+................../home/z/my-project/v084/baseline/tests/test_v082_frontend_fixes.py:60: ResourceWarning: unclosed file <_io.TextIOWrapper name='/home/z/my-project/v084/baseline/black_arena/server/api.py' mode='r' encoding='utf-8'>
+  src = open(os.path.join(ROOT, "black_arena", "server", "api.py")).read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+..........................Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Exception in thread match-match_aabe4c0ec299525a:
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 404, in _run
+    self.recorder.emit(E.E_MATCH_TERMINATED, "system",
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+...Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+Exception in thread match-match_b0496000a35bb97d:
+Traceback (most recent call last):
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 399, in _run
+    self._loop()
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 433, in _loop
+    self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1075, in _bootstrap_inner
+    self.run()
+  File "/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py", line 1012, in run
+    self._target(*self._args, **self._kwargs)
+  File "/home/z/my-project/v084/baseline/black_arena/server/conductor.py", line 404, in _run
+    self.recorder.emit(E.E_MATCH_TERMINATED, "system",
+  File "/home/z/my-project/v084/baseline/black_arena/witness/recorder.py", line 40, in emit
+    self.db.append_event(self.match_id, ev)
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 604, in append_event
+    self.execute(
+  File "/home/z/my-project/v084/baseline/black_arena/storage/db.py", line 390, in execute
+    cur = self._conn.execute(sql, args)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+sqlite3.ProgrammingError: Cannot operate on a closed database.
+..../home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/subprocess.py:1127: ResourceWarning: subprocess 21628 is still running
+  _warn("subprocess %s is still running" % self.pid,
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/email/feedparser.py:88: ResourceWarning: unclosed file <_io.TextIOWrapper name=21 encoding='utf-8'>
+  for ateof in reversed(self._eofstack):
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/subprocess.py:1127: ResourceWarning: subprocess 21790 is still running
+  _warn("subprocess %s is still running" % self.pid,
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/unittest/case.py:589: ResourceWarning: unclosed file <_io.TextIOWrapper name=23 encoding='utf-8'>
+  if method() is not None:
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.../home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/subprocess.py:1127: ResourceWarning: subprocess 22062 is still running
+  _warn("subprocess %s is still running" % self.pid,
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/home/z/.local/share/uv/python/cpython-3.12.16-linux-x86_64-gnu/lib/python3.12/threading.py:991: ResourceWarning: unclosed file <_io.TextIOWrapper name=21 encoding='utf-8'>
+  with _active_limbo_lock:
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+..
+----------------------------------------------------------------------
+Ran 250 tests in 608.138s
+
+OK (skipped=1)
+exit=0

@@ -1,0 +1,45 @@
+[PASS] command: interactive controls present (27)
+[PASS] command: no JS errors
+[PASS] endpoints: interactive controls present (13)
+[PASS] endpoints: no JS errors
+[PASS] agents: interactive controls present (19)
+[PASS] agents: no JS errors
+[PASS] workbench: interactive controls present (2)
+[PASS] workbench: no JS errors
+[PASS] player: interactive controls present (2)
+[PASS] player: no JS errors
+[PASS] teams: interactive controls present (1)
+[PASS] teams: no JS errors
+[PASS] scenarios: interactive controls present (60)
+[PASS] scenarios: no JS errors
+[PASS] intelligence: interactive controls present (1)
+[PASS] intelligence: no JS errors
+[PASS] witness: interactive controls present (8)
+[PASS] witness: no JS errors
+[PASS] replay: interactive controls present (3)
+[PASS] replay: no JS errors
+[PASS] tournaments: interactive controls present (1)
+[PASS] tournaments: no JS errors
+[PASS] research: interactive controls present (1)
+[PASS] research: no JS errors
+[PASS] campaigns: interactive controls present (1)
+[PASS] campaigns: no JS errors
+[PASS] forge: interactive controls present (11)
+[PASS] forge: no JS errors
+[PASS] federation: interactive controls present (2)
+[PASS] federation: no JS errors
+[PASS] energy: read-only observatory renders panels (3)
+[PASS] hardware: read-only observatory renders panels (2)
+[PASS] participants: interactive controls present (5)
+[PASS] participants: no JS errors
+[PASS] swarm: interactive controls present (18)
+[PASS] swarm: no JS errors
+[PASS] compare: interactive controls present (3)
+[PASS] compare: no JS errors
+[PASS] architecture: interactive controls present (2)
+[PASS] architecture: no JS errors
+[PASS] spectator: interactive controls present (1)
+[PASS] spectator: no JS errors
+[PASS] setup: interactive controls present (16)
+[PASS] setup: no JS errors
+== 44 passed, 0 failed

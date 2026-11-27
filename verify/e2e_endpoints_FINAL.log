@@ -1,0 +1,7 @@
+[PASS] Add Endpoint opens configuration modal
+[PASS] no JS errors after Add Endpoint click
+[PASS] endpoint saved without errors
+[PASS] saved endpoint persists after reload
+[PASS] endpoint exists via API
+[PASS] endpoint test endpoint responds
+== 6 passed, 0 failed

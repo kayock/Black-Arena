@@ -1,0 +1,71 @@
+[PASS] endpoint registration with protocol saved
+[PASS] endpoint action protocol persisted (ALS text-helper)
+[PASS] endpoint listed after save
+[PASS] per-side action protocol selection present
+[PASS] deliberate role reversal control present
+[PASS] SCENARIO-DERIVED default: purple role = Guardian (defect corrected)
+[PASS] SCENARIO-DERIVED default: orange role = Hunter (defect corrected)
+[PASS] preflight button clicked (unambiguous selector)
+[PASS] preflight READY with corrected roles
+[PASS] preflight REJECTS contradictory role/objective in browser
+[PASS] conflict detail names the objective contradiction
+[PASS] DELIBERATE ROLE REVERSAL validates in preflight
+[PASS] reversal detail recorded
+[PASS] confirmation dialog shows FACTION OBJECTIVE
+[PASS] confirmation dialog shows the actual scenario objective text
+[PASS] no [object HTMLSpanElement] in confirmation modal (defect corrected)
+[PASS] fixture match created for protocol verification
+[PASS] ALS text-helper fixture responses parsed end-to-end
+[PASS] case-insensitive identifier resolution recorded in Witness
+[PASS] resolved canonical action accepted by the engine
+[PASS] openai tool-calls fixture responses parsed
+[PASS] native meridian protocol preserved (auto-detect)
+[PASS] malformed protocol responses rejected + forensically recorded
+  (identifier resolutions: [{"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "target", "submitted": "Courtyard", "resolved": "courtyard"}]}, {"kind": "identifier_resolution", "resolutions": [{"field": "to", "submitted": "Gatehouse", "resolved": "gatehouse"}]}])
+[PASS] protocol research metrics exposed via provenance
+[PASS] 1800-second default timeout visible in Settings
+[PASS] endpoint inference timeout labeled with 1800 default
+[PASS] slow inference handled within configured timeout (controlled fixture)
+[PASS] dedicated match toolbar present (no overlap by construction)
+[PASS] toolbar does not overlap the arena canvas
+[PASS] turn display shows the ACTUAL limit (no '?')
+[PASS] turn display shows the numeric limit
+[PASS] match status chip shows authoritative state (completed)
+[PASS] team panel shows live participation state (never stale 'waiting for match')
+[PASS] zoom controls clickable
+[PASS] fit-all control works
+[PASS] fullscreen API engaged on the arena stage
+[PASS] fullscreen shows a functioning live arena
+[PASS] fullscreen exits cleanly via the in-stage control
+[PASS] draggable dividers present (3)
+[PASS] faction panel resized by divider drag
+[PASS] saved layout restored after refresh
+[PASS] restore-default layout works
+[PASS] witness filters present in Command Center feed
+[PASS] version footer shows the RUNNING version from /api/meta
+[PASS] active competition is RUNNING for live-UI checks
+[PASS] status chip shows RUNNING during active competition
+[PASS] team panel live during competition (no stale waiting text)
+[PASS] agent activity state rendered during competition
+[PASS] arena render CHANGES during live competition (pan/zoom active)
+[PASS] fullscreen API engaged during ACTIVE competition
+[PASS] fullscreen canvas non-trivial during active competition
+[PASS] panel resized during ACTIVE competition
+[PASS] layout persisted across refresh during active competition
+[PASS] competition still running after UI interactions (UI never paused the match)
+[PASS] active competition reached terminal state after UI session
+[PASS] witness screen loads the protocol match
+[PASS] faction/type/result filters present on Witness screen
+[PASS] sanitized public export available
+[PASS] sanitized export manifest distinguishes copy from original chain
+[PASS] Swarm Command screen loads
+[PASS] Architecture Arena screen loads
+[PASS] architecture topology has camera controls (fit all)
+[PASS] architecture topology has interactive camera wrapper
+[PASS] replay integrity verified for the ALS-protocol match
+[PASS] command center usable at 1280x800
+[PASS] no toolbar/arena overlap at 1920x1080
+[PASS] application version (API) is 0.8.4
+[PASS] version footer matches API version
+[PASS] no console/page errors across all screens
+== 69 passed, 0 failed

@@ -1,0 +1,5 @@
+[PASS] setup form renders
+[PASS] both endpoint selectors populated
+[PASS] preflight produces verdict
+[PASS] start competition enabled after preflight
+== 4 passed, 0 failed

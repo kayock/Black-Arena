@@ -1,0 +1,10 @@
+[PASS] both fixture endpoints registered via UI
+[PASS] preflight READY (validated config bound)
+[PASS] navigates to Spectator after start
+[PASS] match created: match_e86b1e121b1c0b0f
+[PASS] competition reaches a final state
+[PASS] both participants submitted accepted actions
+[PASS] match labeled as fixture
+[PASS] completed match loadable in Replay Theater
+[PASS] match appears in Research History
+== 9 passed, 0 failed

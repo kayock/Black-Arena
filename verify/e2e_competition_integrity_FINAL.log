@@ -1,0 +1,35 @@
+[PASS] live mode without real endpoints shows config requirement
+[PASS] start disabled with no real endpoints (live)
+[PASS] two labeled test inference endpoints registered
+[PASS] hunter_vs_guardian mode selects compatible scenario
+[PASS] preflight READY with validated fingerprint
+[PASS] purple endpoint survives navigation
+[PASS] purple model survives navigation
+[PASS] purple role Guardian survives navigation (v0.8.4 scenario-derived correction)
+[PASS] orange role Hunter survives navigation (v0.8.4 scenario-derived correction)
+[PASS] seed survives navigation
+[PASS] action budget survives navigation
+[PASS] execution mode survives navigation
+[PASS] validated fingerprint survives navigation
+[PASS] orange model survives refresh
+[PASS] orange role Hunter survives refresh (v0.8.4 scenario-derived correction)
+[PASS] validated fingerprint survives refresh
+[PASS] changing a setting invalidates preflight
+[PASS] start disabled pending fresh validation
+[PASS] stale validated configuration rejected by backend (409)
+[PASS] frontend preflight rejects live-with-mocks
+[PASS] backend rejects live competition with mock endpoints (400)
+[PASS] blank model identifiers rejected by backend (400)
+[PASS] fixture-mode preflight READY (deliberate selection)
+[PASS] confirmation summary modal shown before startup
+[PASS] fixture competition prominently labeled in confirmation
+[PASS] navigates to Spectator after confirmed start
+[PASS] fixture match NOT titled First live match
+[PASS] fixture competition completes
+[PASS] recorded configuration exactly matches validated configuration
+[PASS] both participants performed fixture inference requests
+[PASS] witness provenance records fixture classification
+[PASS] witness recorded competition provenance event
+[PASS] Command Center selector shows completed status (Defect D)
+[PASS] replay integrity: completed match loads in Replay Theater
+== 34 passed, 0 failed
