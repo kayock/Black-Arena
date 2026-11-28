@@ -153,9 +153,9 @@ export async function renderSetup(container) {
   purpleEp.value = defPurpleEp;
   orangeEp.value = defOrangeEp;
   const purpleModel = el("input", { id: "su-purple-model", placeholder: "purple model identifier",
-                                    class: "input", list: "su-purple-models" });
+                                    class: "input" });
   const orangeModel = el("input", { id: "su-orange-model", placeholder: "orange model identifier",
-                                    class: "input", list: "su-orange-models" });
+                                    class: "input" });
   purpleModel.value = saved.purple_model || "";
   orangeModel.value = saved.orange_model || "";
   const purpleRole = el("select", { id: "su-purple-role", class: "input" }, roleOptions());
@@ -217,23 +217,55 @@ export async function renderSetup(container) {
              fontSize: "12px", marginTop: "8px" } },
     saved._restore_error || "");
 
-  // ---- model discovery datalists (refill when the endpoint changes; an
-  // endpoint change also invalidates a no-longer-compatible model id)
+  // Explicit model picker alongside manual entry for servers without discovery.
+  const modelPickers = {};
+  const discoveryGeneration = { purple: 0, orange: 0 };
+  for (const side of ["purple", "orange"]) {
+    const input = side === "purple" ? purpleModel : orangeModel;
+    const picker = el("select", { id: `su-${side}-model-picker`, class: "input",
+      "aria-label": `${side} discovered models` },
+      el("option", { value: "" }, "Choose discovered model"));
+    picker.addEventListener("change", () => {
+      if (picker.value) {
+        input.value = picker.value;
+        persistAndInvalidate();
+      }
+    });
+    input.addEventListener("input", () => {
+      picker.value = input.value;
+      persistAndInvalidate();
+    });
+    modelPickers[side] = picker;
+  }
   async function refreshModelList(side, epSel, modelIn) {
-    const dl = document.getElementById(`su-${side}-models`) || el("datalist", { id: `su-${side}-models` });
-    dl.innerHTML = "";
+    const picker = modelPickers[side];
+    const generation = ++discoveryGeneration[side];
     const e = epById[epSel.value];
-    if (!e || isFixture(e)) { modelIn.placeholder = `${side} model identifier`; return; }
-    modelIn.placeholder = `${side} model identifier (discovering…)`;
+    picker.replaceChildren(el("option", { value: "" }, "Discovering models…"));
+    picker.disabled = true;
+    if (!e || isFixture(e)) {
+      picker.replaceChildren(el("option", { value: "" }, "No discovery needed"));
+      return;
+    }
     try {
       const { models } = await api.get(`/api/endpoints/${e.id}/models`);
-      for (const m of models || []) dl.append(el("option", { value: m.id }));
-      modelIn.placeholder = `${side} model identifier (${(models || []).length} discovered)`;
+      if (generation !== discoveryGeneration[side]) return;
+      const ids = [...new Set((models || []).map(m => m.id).filter(id => typeof id === "string" && id.trim()))];
+      picker.replaceChildren(el("option", { value: "" }, ids.length ? "Choose discovered model" : "No models advertised"),
+        ...ids.map(id => el("option", { value: id }, id)));
+      picker.disabled = !ids.length;
+      if (!modelIn.value && ids.length === 1) {
+        modelIn.value = ids[0];
+        persistAndInvalidate();
+      }
+      picker.value = ids.includes(modelIn.value) ? modelIn.value : "";
+      modelIn.placeholder = ids.length ? "Model ID (manual override)" : "No models advertised — enter ID";
     } catch (_) {
-      modelIn.placeholder = `${side} model identifier (discovery unavailable — type it)`;
+      if (generation !== discoveryGeneration[side]) return;
+      picker.replaceChildren(el("option", { value: "" }, "Discovery unavailable"));
+      modelIn.placeholder = "Discovery unavailable — enter ID";
     }
   }
-  body.append(el("datalist", { id: "su-purple-models" }), el("datalist", { id: "su-orange-models" }));
 
   // ---- persistence (Defect C): every field writes through immediately; any
   // change invalidates a previous preflight (the fingerprint no longer
@@ -287,8 +319,7 @@ export async function renderSetup(container) {
       if (key === "purple_ep" || key === "orange_ep") {
         // changing an endpoint invalidates any incompatible model selection
         const side = key.startsWith("purple") ? purpleModel : orangeModel;
-        const ep = epById[ctl.value];
-        if (ep && isFixture(ep)) side.value = "";
+        side.value = "";
         refreshModelList(key.startsWith("purple") ? "purple" : "orange", ctl, side);
       }
       persistAndInvalidate();
@@ -369,6 +400,8 @@ export async function renderSetup(container) {
         purpleEp,
         el("label", { class: "mono", style: { fontSize: "11px", minWidth: "70px" } }, "orange ep"),
         orangeEp),
+      el("div", { class: "field-row", style: { marginTop: "8px" } },
+        modelPickers.purple, modelPickers.orange),
       el("div", { class: "field-row", style: { marginTop: "8px" } },
         purpleModel, orangeModel),
       el("div", { class: "field-row", style: { marginTop: "8px" } },
