@@ -484,7 +484,12 @@ export async function renderSetup(container) {
     };
   }
 
+  let preflightRequest = 0;
   async function preflight() {
+    invalidatePreflight("revalidating configuration");
+    persistSilent();
+    const snapshot = JSON.stringify(readConfig());
+    const request = ++preflightRequest;
     preflightOut.innerHTML = "";
     const payload = buildPayload();
     if (!payload.execution_mode) {
@@ -496,10 +501,12 @@ export async function renderSetup(container) {
     try {
       res = await api.post("/api/preflight", payload);
     } catch (e) {
+      if (request !== preflightRequest || snapshot !== JSON.stringify(readConfig())) return;
       preflightOut.append(el("div", { style: { color: "#EF4444", fontSize: "12px" } },
         `✗ preflight failed: ${e.message}`));
       return;
     }
+    if (request !== preflightRequest || snapshot !== JSON.stringify(readConfig())) return;
     for (const c of res.checks) {
       preflightOut.append(el("div", { class: "mono", style: { fontSize: "12px" } },
         el("span", { style: { color: c.ok ? "#4ADE80" : "#EF4444" } }, c.ok ? "✓" : "✗"),
@@ -522,6 +529,7 @@ export async function renderSetup(container) {
       preflightOut.append(el("div", { class: "mono", style: { fontSize: "12px", marginTop: "6px" } },
         el("span", { style: { color: "#EF4444" } }, "NOT READY — resolve the failed checks")));
       startBtn.disabled = true;
+      persistSilent();
     }
     updateGating();
   }
@@ -530,6 +538,7 @@ export async function renderSetup(container) {
   // with faction colors and verification status, before anything starts.
   async function confirmAndStart() {
     const cfg = readConfig();
+    const confirmedFingerprint = preflightFP;
     const p = epById[cfg.purple_ep], o = epById[cfg.orange_ep];
     if (!cfg.execution_mode) { toast("select an execution mode first", "error"); return; }
     if (!preflightFP) { toast("run preflight validation first — the start button should already be disabled", "error"); return; }
@@ -596,6 +605,10 @@ export async function renderSetup(container) {
       }
       return null;
     })();
+    if (confirmedFingerprint !== preflightFP || JSON.stringify(cfg) !== JSON.stringify(readConfig())) {
+      toast("configuration changed — run preflight again", "warn");
+      return;
+    }
     const modal = openModal("confirm competition startup", el("div", {},
       faction("purple", p, cfg.purple_model, cfg.purple_role, !p),
       faction("orange", o, cfg.orange_model, cfg.orange_role, !o),
@@ -618,8 +631,13 @@ export async function renderSetup(container) {
       el("button", { class: "btn", onclick: () => modal.close() }, "cancel"),
       el("button", { class: "btn primary", onclick: async () => {
         modal.close();
+        if (confirmedFingerprint !== preflightFP || JSON.stringify(cfg) !== JSON.stringify(readConfig())) {
+          toast("configuration changed — run preflight again", "warn");
+          return;
+        }
+        startBtn.disabled = true;
         const payload = buildPayload();
-        payload.preflight_fingerprint = preflightFP;
+        payload.preflight_fingerprint = confirmedFingerprint;
         payload.title = cfg.execution_mode === "live"
           ? "First live match (setup assistant)"
           : `${cfg.execution_mode} competition (setup assistant)`; // fixture matches are NEVER titled "First live match"
@@ -636,8 +654,10 @@ export async function renderSetup(container) {
         try {
           await api.post(`/api/matches/${res.match.id}/start`, {});
         } catch (e) {
-          toast(`match created but failed to start: ${e.message}`, "error");
+          toast(`match ${res.match.id} created but failed to start: ${e.message}`, "error");
+          return;
         }
+        sessionStorage.setItem("cc_match", res.match.id);
         // D3 (v0.8.5): go straight to the FUNCTIONAL animated arena — the
         // Command Center. The old flow navigated to an incomplete spectator
         // page; the Command Center IS the live view (fullscreen Spectator
