@@ -4,8 +4,9 @@ on:
   pull_request:
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.9", "3.11", "3.12"]
     steps:
@@ -14,6 +15,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Run test suite (stdlib unittest, zero dependencies)
+        shell: bash
         run: python3 -m unittest discover -s tests -v 2>&1 | tail -40
       - name: Acceptance suite
+        shell: bash
         run: python3 -m unittest discover -s tests/acceptance -v 2>&1 | tail -40
