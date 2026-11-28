@@ -51,7 +51,7 @@ class OpenAICompatAdapter(ModelAdapter):
             raise AdapterError("model discovery response lacks a model list", kind="bad_response")
         out = []
         for m in models:
-            if isinstance(m, str):
+            if isinstance(m, str) and m.strip():
                 out.append({"id": m, "label": m})
             elif isinstance(m, dict):
                 mid = m.get("id") or m.get("name") or ""
