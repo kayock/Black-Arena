@@ -15,6 +15,8 @@ from black_arena.witness.recorder import apply_campaign_reputation
     ("openai_compat", "openai_compat", {}),
     ("openai_compat", "openai_compat", {"data": {}}),
     ("openai_compat", "openai_compat", {"data": [42]}),
+    ("openai_compat", "openai_compat", {"data": [""]}),
+    ("openai_compat", "openai_compat", {"data": ["   "]}),
     ("ollama", "ollama_native", {}),
     ("ollama", "ollama_native", {"models": [42]}),
     ("ollama", "ollama_native", {"models": [{"name": 42}]}),
@@ -80,3 +82,20 @@ def test_campaign_reputation_initialization():
     apply_campaign_reputation(state, {"campaign_reputation": {"purple": 73}})
     assert state.agents["a"].trust == 73
     assert state.agents["b"].trust == 50
+
+
+@pytest.mark.parametrize("models,verified", [([], False), ([{"id": "chosen"}], True)])
+def test_discovery_verification_does_not_claim_real_inference(models, verified):
+    from black_arena.server.integrity import _validate_side
+    db = Mock()
+    db.get_endpoint.return_value = {"id": "ep", "kind": "openai_compat", "name": "probe"}
+    adapter = Mock()
+    adapter.discover.return_value = models
+    checks = []
+    with patch("black_arena.adapters.base.get_adapter", return_value=adapter):
+        ok, _ = _validate_side(db, "purple", {"agents": [{"id": "a", "endpoint_id": "ep",
+                               "model": "chosen"}]}, "live", checks, None, set())
+    assert ok
+    check = next(c for c in checks if "verified" in c)
+    assert check["verified"] is verified
+    assert "not independently verified" in check["detail"] if verified else "manual identifier unverified" in check["detail"]
