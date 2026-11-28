@@ -4,6 +4,8 @@ import json
 import os
 import re
 import threading
+import time
+import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import ThreadingMixIn
 
@@ -23,6 +25,7 @@ CONTENT_TYPES = {
 }
 
 MAX_BODY = 8 * 1024 * 1024
+REQUEST_BODY_TIMEOUT = 60.0  # inbound upload only; not an inference deadline
 
 
 class AppContext:
@@ -73,9 +76,31 @@ class Handler(BaseHTTPRequestHandler):
         if length > MAX_BODY:
             self.close_connection = True
             raise ApiError(413, "request body too large")
-        raw = self.rfile.read(length) if length else b""
-        if not raw:
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            raise ApiError(400, "unsupported Transfer-Encoding")
+        if not length:
             return {}
+        deadline = time.monotonic() + REQUEST_BODY_TIMEOUT
+        previous_timeout = self.connection.gettimeout()
+        chunks = bytearray()
+        try:
+            while len(chunks) < length:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout("request upload deadline")
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(65536, length - len(chunks)))
+                if not chunk:
+                    self.close_connection = True
+                    raise ApiError(400, "incomplete request body")
+                chunks.extend(chunk)
+        except (socket.timeout, TimeoutError):
+            self.close_connection = True
+            raise ApiError(408, "request body upload timed out")
+        finally:
+            self.connection.settimeout(previous_timeout)
+        raw = bytes(chunks)
         try:
             obj = json.loads(raw.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as e:
@@ -137,7 +162,7 @@ class Handler(BaseHTTPRequestHandler):
             import traceback
             traceback.print_exc()
             try:
-                self._send_json(500, {"error": f"internal error: {e.__class__.__name__}: {e}"})
+                self._send_json(500, {"error": "internal server error; see server log"})
             except Exception:
                 pass
 
