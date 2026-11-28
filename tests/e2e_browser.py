@@ -244,7 +244,8 @@ def main():
             # per-endpoint connection test button works
             page.click("button:has-text('test')")
             page.wait_for_timeout(1500)
-            check(e, True, "connection test executed (fixture world reachable)")
+            probe = app.api("POST", "/api/endpoints/" + next(x["id"] for x in app.api("GET", "/api/endpoints")["endpoints"] if x["name"] == "Fixture World (E2E)") + "/test")
+            check(e, probe["test"]["ok"], "connection test confirmed fixture world reachable")
             shot("01-connection-center")
         workflow("W1 Connection Center + probe", lambda e: w1(e))
 
@@ -287,7 +288,7 @@ def main():
         # ---------------------------------------------------------- W3
         def w3(e):
             page.goto(app.base + "/#/quickmatch")
-            page.wait_for_selector("text=QUICK MATCH", timeout=15000)
+            page.wait_for_selector(".screen .panel-title:has-text('CONNECTIONS')", timeout=20000)
             body_txt = page.inner_text("body")
             check(e, "CONNECTIONS" in body_txt, "Connection Center strip present")
             # a second roster for the orange side
@@ -303,10 +304,11 @@ def main():
                       if r["name"] == "E2E Rivals"]
             check(e, len(rivals) == 1, "orange roster created for the quick match")
             page.reload()
-            page.wait_for_selector("text=QUICK MATCH", timeout=15000)
-            sels = page.locator("select")
-            sels.nth(1).select_option(index=1)   # purple roster
-            sels.nth(2).select_option(index=1)   # orange roster
+            page.wait_for_selector(".screen .panel-title:has-text('CONNECTIONS')", timeout=20000)
+            sels = page.locator(".screen select")
+            sels.nth(0).select_option("sandbox_blank")
+            sels.nth(1).select_option(label="E2E Team (1 agents)")
+            sels.nth(2).select_option(rivals[0]["id"])
             page.click("text=fixture test")
             page.wait_for_selector("#cc-status-chip", timeout=15000)
             page.wait_for_timeout(2500)
@@ -372,6 +374,46 @@ def main():
             close_any_modal()   # operator closes the dialog; hash navigation
             shot("05-preflight-modal")   # would otherwise keep it stacked
         workflow("W4 Mandatory preflight (UI + API enforcement)", lambda e: w4(e))
+
+        # Guided setup: exercise actual discovery controls without running
+        # a simulated endpoint under a genuine competition label.
+        def w4b(e):
+            close_any_modal()
+            from tests.mocks import _make_server, FakeOpenAIHandler
+            single, url = _make_server(FakeOpenAIHandler, models=["fixture-single"])
+            created = []
+            try:
+                for name, base in [("Setup Discovery Test A", world.openai_url),
+                                   ("Setup Discovery Test B", url)]:
+                    row = app.api("POST", "/api/endpoints", {
+                        "name": name, "kind": "openai_compat", "base_url": base
+                    })["endpoint"]
+                    created.append(row["id"])
+                goto_hash("/#/setup", "#su-purple-model-picker")
+                page.select_option("#su-purple-ep", created[0])
+                page.wait_for_function("""() => Array.from(document.querySelector('#su-purple-model-picker').options).some(o => o.value === 'fixture-alpha')""")
+                page.select_option("#su-purple-model-picker", "fixture-alpha")
+                check(e, page.input_value("#su-purple-model") == "fixture-alpha",
+                      "discovered model selected without typing")
+                page.select_option("#su-purple-ep", created[1])
+                page.wait_for_function("""() => document.querySelector('#su-purple-model').value === 'fixture-single'""")
+                check(e, page.input_value("#su-purple-model-picker") == "fixture-single",
+                      "endpoint switch clears stale model and auto-selects sole advertised ID")
+                page.select_option("#su-orange-ep", created[0])
+                page.wait_for_function("""() => Array.from(document.querySelector('#su-orange-model-picker').options).some(o => o.value === 'fixture-beta')""")
+                page.select_option("#su-orange-model-picker", "fixture-beta")
+                check(e, page.input_value("#su-orange-model") == "fixture-beta",
+                      "orange discovery remains independent of purple")
+                check(e, page.input_value("#su-purple-model") == "fixture-single",
+                      "orange selection does not alter purple")
+                shot("05b-guided-model-discovery")
+            finally:
+                for eid in created:
+                    app.api("DELETE", "/api/endpoints/" + eid)
+                single.shutdown()
+                single.server_close()
+                page.evaluate("localStorage.removeItem('black_arena_setup_v1')")
+        workflow("W4b Guided setup model discovery", w4b)
 
         # ---------------------------------------------------------- W5
         def w5(e):

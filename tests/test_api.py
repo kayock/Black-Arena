@@ -166,6 +166,36 @@ class TestAPI(BaseTestCase):
                      if e["type"] == "model_request"}
         self.assertEqual(requested, {"fixture-alpha", "fixture-beta"})
 
+    def test_competition_after_broken_schema9_upgrade(self):
+        """Reopen a broken v9 database, then complete the real HTTP workflow
+        using two scripted inference fixtures (not live model evidence)."""
+        import sqlite3
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.ctx.db.close()
+        self.db.set_setting("server", {"request_timeout_s": 1800, "turn_delay_ms": 0})
+        self.db.create_match({"id": "historical-match", "title": "Preserve me"})
+        with sqlite3.connect(self.db.path) as conn:
+            conn.execute("DROP TABLE seasons")
+            conn.execute("PRAGMA user_version=9")
+        self.ctx, self.httpd, self.base = self._start_app(self.db.path)
+        self.test_two_agents_different_models_in_one_match()
+        self.assertEqual(self.ctx.db.get_match("historical-match")["title"], "Preserve me")
+        self.assertEqual(self.ctx.db.get_setting("server")["request_timeout_s"], 1800)
+        self.assertEqual(self.ctx.db.list_seasons(), [])
+        completed = [m for m in self.ctx.db.list_matches()
+                     if m["status"] == "completed"]
+        self.assertEqual(len(completed), 1)
+        mid = completed[0]["id"]
+        events = self.ctx.db.get_events(mid)
+        self.assertGreater(len(events), 0)
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.ctx.db.close()
+        self.ctx, self.httpd, self.base = self._start_app(self.db.path)
+        self.assertEqual(self.ctx.db.get_match(mid)["status"], "completed")
+        self.assertEqual(self.ctx.db.get_events(mid), events)
+
     def test_model_responses_become_validated_actions(self):
         """Acceptance #7 (mock-backed): responses are converted into validated actions."""
         scripts = {
