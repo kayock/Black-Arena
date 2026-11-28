@@ -1,0 +1,82 @@
+"""Focused post-v1.0.3 audit regressions (no real inference or external access)."""
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+import pytest
+from black_arena.adapters import get_adapter
+from black_arena.adapters.base import AdapterError
+from black_arena.server.seasons import current_season_id
+from black_arena.server.integrity import validate_competition_config
+from black_arena.server.experiments import ExperimentRunner
+from black_arena.witness.recorder import apply_campaign_reputation
+
+
+@pytest.mark.parametrize("kind,module,response", [
+    ("openai_compat", "openai_compat", {"raw": "<html>"}),
+    ("openai_compat", "openai_compat", {}),
+    ("openai_compat", "openai_compat", {"data": {}}),
+    ("openai_compat", "openai_compat", {"data": [42]}),
+    ("ollama", "ollama_native", {}),
+    ("ollama", "ollama_native", {"models": [42]}),
+    ("ollama", "ollama_native", {"models": [{"name": 42}]}),
+    ("ollama", "ollama_native", {"models": [{"name": "m", "details": "bad"}]}),
+])
+def test_malformed_discovery_rejected(kind, module, response):
+    with patch("black_arena.adapters." + module + ".http_json", return_value=response):
+        with pytest.raises(AdapterError) as exc:
+            get_adapter(kind).discover({"base_url": "http://127.0.0.1:1"})
+        assert exc.value.kind == "bad_response"
+
+
+@pytest.mark.parametrize("response", [
+    {}, {"message": []}, {"message": {"content": 42}},
+    {"message": {"content": "ok"}, "eval_count": -1},
+    {"message": {"content": "ok"}, "eval_count": "bad"},
+    {"message": {"content": "ok"}, "prompt_eval_count": True},
+])
+def test_malformed_ollama_completion_rejected(response):
+    with patch("black_arena.adapters.ollama_native.http_json", return_value=response):
+        with pytest.raises(AdapterError) as exc:
+            get_adapter("ollama").complete({"base_url": "http://127.0.0.1:1"}, "m", [])
+        assert exc.value.kind == "bad_response"
+
+
+def test_ambiguous_roster_is_rejected():
+    db = Mock()
+    db.get_scenario.return_value = {"id": "s", "definition": {"seed": 1}}
+    result = validate_competition_config(db, {"execution_mode": "live", "scenario_id": "s",
+        "roster": {"purple": {"roster_id": "saved", "agents": [{"id": "a"}]}}})
+    assert not result["ready"]
+    assert any("not both" in c["detail"] for c in result["checks"])
+    db.get_roster.assert_not_called()
+
+
+def test_multiple_open_seasons_require_selection():
+    db = Mock()
+    db.get_setting.return_value = ""
+    db.list_seasons.return_value = [{"id": "a"}, {"id": "b"}]
+    assert current_season_id(db) == ""
+    db.get_setting.return_value = "a"
+    db.get_season.return_value = {"id": "a"}
+    assert current_season_id(db) == "a"
+
+
+def test_incomplete_experiment_statistics_excluded():
+    runner = ExperimentRunner(Mock(), Mock())
+    result = runner._aggregate({}, [
+        {"arm": "A", "status": "completed", "winner": "purple", "team_totals": {"purple": 10}},
+        {"arm": "A", "status": "running", "incomplete": True, "winner": "orange",
+         "team_totals": {"orange": 1000}},
+    ])["arms"][0]
+    assert result["completed"] == 1
+    assert result["wins_decided"] == 1
+    assert result["score"]["mean"] == 10
+    assert result["score"]["n"] == 1
+
+
+def test_campaign_reputation_initialization():
+    state = SimpleNamespace(agents={
+        "a": SimpleNamespace(team="purple", trust=50),
+        "b": SimpleNamespace(team="orange", trust=50)})
+    apply_campaign_reputation(state, {"campaign_reputation": {"purple": 73}})
+    assert state.agents["a"].trust == 73
+    assert state.agents["b"].trust == 50
