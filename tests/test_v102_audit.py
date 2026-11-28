@@ -33,15 +33,20 @@ def test_native_llamacpp_preserves_endpoint_and_limits():
 
 
 @pytest.mark.parametrize("length,raw", [
-    ("-1", b""), ("bad", b""), ("2", b"[]"), ("1", b"\xff")
+    ("-1", b""), ("bad", b""), ("2", b"[]"), ("1", b"\xff"),
+    ("5", b"{}"), ("2", b""),
 ])
 def test_bad_http_body_is_client_error(length, raw):
     handler = object.__new__(Handler)
     handler.headers = {"Content-Length": length}
     handler.rfile = io.BytesIO(raw)
-    with pytest.raises(ApiError) as exc:
-        handler._read_body()
-    assert exc.value.status == 400
+    with socket.socket() as connection:
+        handler.connection = connection
+        connection.settimeout(12.0)
+        with pytest.raises(ApiError) as exc:
+            handler._read_body()
+        assert exc.value.status == 400
+        assert connection.gettimeout() == 12.0
 
 
 def test_server_exits_cleanly_on_sigterm(tmp_path):
