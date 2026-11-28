@@ -9,6 +9,7 @@ import argparse
 import os
 import signal
 import sys
+import threading
 
 from . import __version__, APP_NAME, ENGINE_NAME
 from .storage.db import Database
