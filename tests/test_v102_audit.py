@@ -117,3 +117,24 @@ def test_preflight_uses_single_discovery_response(models, expected):
     assert ok is expected
     assert kinds == ["live"]
     adapter.discover.assert_called_once_with(db.get_endpoint.return_value)
+
+
+@pytest.mark.parametrize("inference,excluded", [
+    ("mock_inference_fixture", True),
+    ("programmed_or_unknown", True),
+    ("real_inference_declared", False),
+])
+def test_recorded_provenance_survives_endpoint_edits(inference, excluded):
+    from black_arena.server.career import _match_is_fixture, recorded_execution
+    from unittest.mock import Mock
+    db = Mock()
+    evidence = {"classification": "mixed", "verification": "recorded",
+                "agents": {"a": {"inference": inference}}, "note": "test"}
+    db.get_events.return_value = [
+        {"type": "world_event", "payload": {
+            "kind": "execution_classification", "data": evidence}}]
+    match = {"id": "m", "config": {"execution_mode": "mixed"},
+             "roster": {"purple": {"agents": [{"endpoint_id": "changed"}]}}}
+    assert recorded_execution(db.get_events.return_value) == evidence
+    assert _match_is_fixture(db, match) is excluded
+    db.get_endpoint.assert_not_called()
