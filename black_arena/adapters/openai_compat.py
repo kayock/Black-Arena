@@ -220,13 +220,18 @@ class LlamaCppAdapter(OpenAICompatAdapter):
     def _native_complete(self, endpoint: dict, model: str, messages: list,
                          params: dict, timeout: float) -> dict:
         base = normalize_base(endpoint.get("base_url", ""))
+        if base.endswith("/v1"):
+            base = base[:-3]
         prompt = "\n".join([f"{m.get('role','user')}: {m.get('content','')}" for m in messages])
         prompt += "\nassistant:"
         body = {"prompt": prompt, "stream": False}
         for key in ("temperature", "top_p", "top_k", "n_predict", "repeat_penalty", "seed"):
             if params.get(key) is not None:
                 body[key] = params[key]
+        if "n_predict" not in body and params.get("max_tokens") is not None:
+            body["n_predict"] = params["max_tokens"]
         data = http_json(join_url(base, "/completion"), method="POST", body=body,
+                         headers=self._headers(endpoint),
                          timeout=float(params.get("timeout") or timeout))
         usage = data.get("tokens_evaluated", 0), data.get("tokens_predicted", 0)
         return {
