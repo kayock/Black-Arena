@@ -66,7 +66,7 @@ def current_season_id(db) -> str:
     if selected and not selected.get("ends_at"):
         return cur
     open_seasons = [s for s in db.list_seasons() if not s.get("ends_at")]
-    return open_seasons[-1]["id"] if open_seasons else ""
+    return open_seasons[0]["id"] if len(open_seasons) == 1 else ""
 
 
 def stamp_season(db, row: dict) -> dict:
