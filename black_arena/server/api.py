@@ -87,6 +87,7 @@ def _or400(fn):
 @route("GET", "health", 0)
 def _health(ctx, rest, query, body):
     return 200, {"ok": True, "version": ctx.version,
+                 "pid": __import__("os").getpid(),
                  "uptime_s": round(__import__("time").time() - ctx.started_at, 1),
                  "sse_clients": ctx.hub.subscriber_count()}
 
