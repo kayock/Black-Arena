@@ -83,6 +83,12 @@ class CampaignRunner:
         carry = defn.get("carry") or {}
         roster = json.loads(json.dumps(defn["sides"]))
         for team, side in roster.items():
+            if side.get("roster_id") and not side.get("agents"):
+                saved = self.db.get_roster(side["roster_id"])
+                if not saved:
+                    return {"error": "campaign roster no longer exists"}
+                side["agents"] = json.loads(json.dumps(saved["definition"].get("agents") or []))
+                side.pop("roster_id")
             for ag in side.get("agents") or []:
                 budget = ag.setdefault("budget", {})
                 bonus = int(resources.get(team, 0))
@@ -98,7 +104,9 @@ class CampaignRunner:
                 "roster": roster,
                 "title": f"[campaign:{c['name']}] round {round_no}/{defn.get('rounds')}",
                 "kind": "campaign", "parent_match_id": campaign_id,
-                "config": {"campaign_id": campaign_id, "round": round_no},
+                "config": {"campaign_id": campaign_id, "round": round_no,
+                           "campaign_reputation": {team: float(reputation.get(team, 50.0))
+                                                   for team in roster} if carry.get("reputation", True) else {}},
             }, require_operator_fingerprint=False)
             match_id = match_row["id"]
         except Exception as e:
@@ -106,23 +114,22 @@ class CampaignRunner:
         runner = MatchRunner(match_id, self.db, broadcast=self.broadcast,
                              turn_delay_ms=int(defn.get("turn_delay_ms", 0)),
                              prompt_max_chars=self.prompt_max_chars)
-        # reputation carry: pre-seed trust for campaign roster agents
         res = runner.start()
         if res.get("error"):
             return {"error": res["error"], "match_id": match_id}
-        for team, side in roster.items():
-            rep = float(reputation.get(team, 50.0))
-            for ag in side.get("agents") or []:
-                st_agent = runner.state.agents.get(ag.get("id") or "")
-                if st_agent:
-                    st_agent.trust = rep
-        deadline = _time.time() + max_wait
-        while _time.time() < deadline:
+        deadline = _time.monotonic() + max_wait
+        while _time.monotonic() < deadline:
             m = self.db.get_match(match_id)
             if m["status"] in ("completed", "terminated"):
                 break
             _time.sleep(0.1)
         m = self.db.get_match(match_id)
+        if m["status"] != "completed":
+            if m["status"] not in ("terminated", "failed", "cancelled", "interrupted"):
+                runner.shutdown_drain()
+                m = self.db.get_match(match_id)
+            return {"error": "campaign round did not complete; checkpoint unchanged",
+                    "match_id": match_id, "status": m["status"]}
         report = runner.score_now() if runner.state else {}
 
         # update campaign state from this round's outcome
