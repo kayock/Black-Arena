@@ -171,21 +171,26 @@ def _validate_side(db, team, side, mode, checks, scen, scenario_roles,
                                "detail": "blank model identifier — a live competitor needs an "
                                          "actual model id; discover or type one explicitly"})
                 ok = False
-            elif _model_not_in_endpoint(ep, model):
-                checks.append({"check": f"{team} model ({aid})", "ok": False,
-                               "detail": f"model '{model}' is not offered by endpoint "
-                                         f"'{ep.get('name')}' — verify discovery or correct the id"})
-                ok = False
             else:
-                # reachability for live participants
+                # A single discovery response must establish both reachability
+                # and model availability, not two potentially inconsistent probes.
                 try:
                     from ..adapters.base import get_adapter
-                    ad = get_adapter(ep["kind"])
-                    if hasattr(ad, "discover"):
-                        ad.discover(ep)
-                    checks.append({"check": f"{team} endpoint ({ep.get('name')})",
-                                   "ok": True, "detail": "reachable, real inference endpoint",
-                                   "verified": True})
+                    models = get_adapter(ep["kind"]).discover(ep)
+                    ids = {m.get("id") or m.get("name") for m in models
+                           if isinstance(m, dict)}
+                    ids.update(m for m in models if isinstance(m, str))
+                    ids.discard(None)
+                    ids.discard("")
+                    if ids and model not in ids:
+                        checks.append({"check": f"{team} model ({aid})", "ok": False,
+                                       "detail": f"model '{model}' is not offered by endpoint "
+                                                 f"'{ep.get('name')}' — verify discovery or correct the id"})
+                        ok = False
+                    else:
+                        checks.append({"check": f"{team} endpoint ({ep.get('name')})",
+                                       "ok": True, "detail": "reachable, real inference endpoint",
+                                       "verified": True})
                 except Exception as e:
                     checks.append({"check": f"{team} endpoint ({ep.get('name')})", "ok": False,
                                    "detail": f"unreachable: {str(e)[:120]}"})
