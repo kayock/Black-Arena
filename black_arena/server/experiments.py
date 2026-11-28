@@ -70,16 +70,24 @@ class ExperimentRunner:
         for arm in defn["arms"]:
             for trial_no in range(1, int(defn.get("trials_per_arm", 1)) + 1):
                 seed = int(defn.get("seed_base", 2000)) + trial_no - 1
-                match_id = new_id("match")
-                self.db.create_match({
-                    "id": match_id,
+                # D12 (v0.8.5): experiments go through the SAME authoritative
+                # validation path as every competition — no alternate route
+                # around validation and fingerprint stamping.
+                from .api import create_validated_competition
+                body = {
+                    "scenario_id": defn["scenario_id"], "seed": seed,
+                    "roster": arm["roster"],
                     "title": f"[exp:{exp['name']}] {arm['label']} trial {trial_no}",
-                    "scenario_id": defn["scenario_id"], "mode": scenario["definition"].get("mode", ""),
-                    "seed": seed, "kind": "experiment", "parent_match_id": experiment_id,
-                    "status": "created", "roster": arm["roster"], "config": {},
-                    "final_state": "", "state_hash": "", "winner": "",
-                    "created_at": now_iso(), "started_at": "", "finished_at": "",
-                })
+                    "kind": "experiment", "parent_match_id": experiment_id,
+                }
+                try:
+                    match_row, _val = create_validated_competition(
+                        self.db, body, require_operator_fingerprint=False)
+                    match_id = match_row["id"]
+                except Exception as e:
+                    trials.append({"arm": arm["label"], "trial": trial_no,
+                                   "error": str(getattr(e, "message", e))[:300]})
+                    continue
                 runner = MatchRunner(match_id, self.db, broadcast=self.broadcast,
                                      turn_delay_ms=int(defn.get("turn_delay_ms", 0)),
                                      prompt_max_chars=self.prompt_max_chars)

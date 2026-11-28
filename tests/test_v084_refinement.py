@@ -232,9 +232,13 @@ class TestIdentifierResolution(unittest.TestCase):
 
 
 class _EpMixin:
-    def _ep(self, name, kind, url):
-        st, res = self.api("POST", "/api/endpoints",
-                           {"name": name, "kind": kind, "base_url": url})
+    def _ep(self, name, kind, url, fixture=None):
+        body = {"name": name, "kind": kind, "base_url": url}
+        # v0.8.5 (D5): fixture status is explicit metadata. Scripted HTTP
+        # test servers declare themselves fixtures explicitly.
+        if fixture is not None:
+            body["fixture"] = fixture
+        st, res = self.api("POST", "/api/endpoints", body)
         return st, res["endpoint"]["id"]
 
 
@@ -434,7 +438,7 @@ class TestProtocolMatchMetrics(_EpMixin, IntegrityHarness):
         """ALS-style fixture responses must execute as canonical Meridian
         actions — the full ALS response -> translation -> validation path."""
         _, ep = self._ep("Scripted [MOCK FIXTURE]", "openai_compat",
-                         self.world.openai_url)
+                         self.world.openai_url, fixture=True)
         self.world.script("model-purple", [
             '{"tool": "wait", "args": {}}'])
         self.world.script("model-orange", [
@@ -486,7 +490,7 @@ class TestProtocolMatchMetrics(_EpMixin, IntegrityHarness):
 
     def test_malformed_response_rejected_with_retry(self):
         _, ep = self._ep("Scripted [MOCK FIXTURE]", "openai_compat",
-                         self.world.openai_url)
+                         self.world.openai_url, fixture=True)
         self.world.script("model-purple", ['not json at all'])
         self.world.script("model-orange", ['{"tool": "wait", "args": {}}'])
         roster = {

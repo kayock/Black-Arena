@@ -40,7 +40,7 @@ PROFILES = {
         "notes": "Lemonade Server (AMD) — OpenAI-compatible at /api/v1.",
     },
     "llamacpp": {
-        "passthrough": ["temperature", "top_p", "top_k", "n_predict",
+        "passthrough": ["temperature", "top_p", "top_k", "n_predict", "max_tokens",
                         "repeat_penalty", "seed", "cache_prompt"],
         "thinking": {"on": {}, "off": {}},
         "discovery_path": "/v1/models",

@@ -6,6 +6,7 @@ read-only forensics. Replay reads the log and never calls models again.
 """
 
 import json
+import threading
 from typing import List, Optional
 
 from ..engine.events import EventFactory, Event
@@ -26,6 +27,7 @@ class WitnessRecorder:
         self.match_id = match_id
         self.db = db
         self.factory = EventFactory()
+        self._emit_lock = threading.RLock()
         self.broadcast = broadcast or (lambda event_dict: None)
         if resume:
             rows = db.get_events(match_id)
@@ -36,11 +38,17 @@ class WitnessRecorder:
 
     def emit(self, etype: str, actor: Optional[str], turn: Optional[int],
              payload: Optional[dict] = None) -> dict:
-        ev = self.factory.emit(etype, actor=actor, turn=turn, payload=payload or {})
-        self.db.append_event(self.match_id, ev)
-        d = ev.to_dict()
-        self.broadcast({"match_id": self.match_id, **d})
-        return d
+        with self._emit_lock:
+            prior = self.factory._seq, self.factory._prev
+            ev = self.factory.emit(etype, actor=actor, turn=turn, payload=payload or {})
+            try:
+                self.db.append_event(self.match_id, ev)
+            except Exception:
+                self.factory._seq, self.factory._prev = prior
+                raise
+            d = ev.to_dict()
+            self.broadcast({"match_id": self.match_id, **d})
+            return d
 
     @property
     def seq(self) -> int:
@@ -71,7 +79,8 @@ def replay_match(db, match_id: str, include_states: bool = True) -> dict:
     match = db.get_match(match_id)
     if not match:
         return {"error": f"unknown match '{match_id}'"}
-    scenario = db.get_scenario(match["scenario_id"])
+    snapshot = (match.get("config") or {}).get("scenario_snapshot")
+    scenario = {"definition": snapshot} if snapshot is not None else db.get_scenario(match["scenario_id"])
     if not scenario:
         return {"error": f"scenario '{match['scenario_id']}' missing"}
     doc = scenario["definition"]
@@ -92,10 +101,10 @@ def replay_match(db, match_id: str, include_states: bool = True) -> dict:
         from ..engine.scenario import apply_role_reversal
         doc = apply_role_reversal(doc)
 
+    from ..engine.scenario import resolve_effective_scenario, validate_scenario
+    doc = validate_scenario(resolve_effective_scenario(doc, match.get("roster") or {}))
     state = build_initial_state(doc, match_id)
     state.phase = "running"
-    roster = match.get("roster") or {}
-    _apply_roster_to_state(state, doc, roster)
 
     events = db.get_events(match_id)
     integrity = EventFactory.verify_chain([Event.from_dict(e) for e in events])
@@ -111,7 +120,7 @@ def replay_match(db, match_id: str, include_states: bool = True) -> dict:
             ag = state.agents.get(ev.get("actor") or "")
             if ag is not None:
                 usage = payload.get("usage") or {}
-                ag.tokens_used += int(usage.get("total_tokens", 0) or 0)
+                ag.tokens_used += int((payload.get("budget") or {}).get("accounted_tokens", usage.get("total_tokens", 0)) or 0)
         elif et == E_ACTION_ACCEPTED:
             state, accepted, err, _ = Reducer.submit(
                 state, payload.get("actor") or actor or "system",

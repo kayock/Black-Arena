@@ -85,6 +85,8 @@ export function renderCommand(container) {
   const canvas = el("canvas", { id: "arena-canvas" });
   const minimap = el("canvas", { id: "arena-minimap", width: "170", height: "110", title: "minimap — click to jump" });
   const stage = el("div", { id: "arena-stage" }, canvas, minimap);
+  const celebrationHost = el("div", { id: "arena-celebration" });   // M3 winner banner
+  center.append(celebrationHost);   // banner above the arena
   center.append(stage);
   arena = new ArenaView(canvas);
   arena.attachMinimap(minimap);
@@ -171,6 +173,25 @@ export function renderCommand(container) {
   const btnResume = el("button", { class: "btn small", id: "tb-resume", onclick: () => control("resume") }, "⏵ resume");
   const btnTerm = el("button", { class: "btn danger small", id: "tb-term", onclick: () => control("terminate") }, "■ terminate");
   const btnReset = el("button", { class: "btn small", id: "tb-reset", onclick: () => control("reset") }, "⟲ reset");
+  // M2 (v0.8.6): one-click REMATCH of a finished competition — same roster,
+  // same configuration, deterministic new seed, validated afresh.
+  const btnRematch = el("button", { class: "btn small", id: "tb-rematch",
+    title: "rematch: same rosters and configuration, deterministic new seed",
+    onclick: async () => {
+      if (!matchId) { toast("select a finished match first", "warn"); return; }
+      btnRematch.disabled = true;
+      try {
+        const { match: m } = await api.post(`/api/matches/${matchId}/rematch`);
+        matchId = m.id;
+        sessionStorage.setItem("cc_match", m.id);
+        await api.post(`/api/matches/${m.id}/start`, {});
+        toast(`rematch started: ${m.title}`);
+        events = [];
+        await refresh();
+        connectSSE(matchId);
+      } catch (e) { toast(e.message, "error"); }
+      finally { btnRematch.disabled = false; }
+    } }, "↺ rematch");
   const btnFull = el("button", { class: "btn ghost-btn small", id: "tb-full", onclick: toggleFullscreen, title: "fullscreen arena" }, "⛶ fullscreen");
   const btnL = el("button", { class: "btn ghost-btn small", id: "tb-collapse-left", title: "collapse/expand purple panel",
     onclick: () => setCollapsed("left", !layout.leftCollapsed) }, "◀");
@@ -180,7 +201,7 @@ export function renderCommand(container) {
     el("span", { class: "mono muted tb-label" }, "MATCH"), sel,
     el("span", { class: "tb-sep" }), statusChipEl, turnLimitEl,
     el("span", { class: "tb-sep" }),
-    btnStart, btnPause, btnResume, btnTerm, btnReset,
+    btnStart, btnPause, btnResume, btnTerm, btnReset, btnRematch,
     el("span", { class: "tb-spacer" }),
     btnL, btnR, btnFull);
 
@@ -244,6 +265,9 @@ export function renderCommand(container) {
   return () => {
     if (unsub) unsub();
     clearInterval(pollTimer);
+    if (lightRefreshTimer) clearTimeout(lightRefreshTimer);
+    lightRefreshTimer = null;
+    window.__ccMatchOptionsRefresh = null;
     inferenceTimers.forEach(clearInterval);
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     document.removeEventListener("fullscreenchange", onFullscreenChange);
@@ -446,23 +470,29 @@ async function refresh() {
     return;
   }
   try {
+    const id = matchId;
     const [{ match: m, live_state }, { state }] = await Promise.all([
-      api.get(`/api/matches/${matchId}`),
-      api.get(`/api/matches/${matchId}/state`),
+      api.get(`/api/matches/${id}`),
+      api.get(`/api/matches/${id}/state`),
     ]);
+    if (id !== matchId) return;
     match = m;
     liveState = state || live_state;
     if (liveState) {
-      const scen = await api.get(`/api/scenarios/${m.scenario_id}`);
-      arena.setScenario(scen.scenario.definition);
+      const definition = m.config?.scenario_snapshot || (await api.get(`/api/scenarios/${m.scenario_id}`)).scenario.definition;
+      if (id !== matchId) return;
+      arena.setScenario(definition);
       arena.setState(liveState);
       updateFogOptions(liveState);
     }
     const [{ events: evs }, scoreRep] = await Promise.all([
-      api.get(`/api/matches/${matchId}/events`),
-      api.get(`/api/matches/${matchId}/score`).catch(() => ({ score: null })),
+      api.get(`/api/matches/${id}/events`),
+      api.get(`/api/matches/${id}/score`).catch(() => ({ score: null })),
     ]);
-    events = evs;
+    if (id !== matchId) return;
+    const known = new Map(evs.map(e => [e.seq, e]));
+    for (const e of events) if (e.match_id === id && !known.has(e.seq)) known.set(e.seq, e);
+    events = [...known.values()].sort((a,b) => a.seq-b.seq);
     score = scoreRep.score;
     rebuildAgentPhase(events);
     renderFeed();
@@ -570,6 +600,38 @@ function updateInferenceLabels() {
   }
 }
 
+// M3 (v0.9.0): winner celebration — a dignified banner when the match
+// completes, driven ONLY by the authoritative record (match.winner from the
+// reducer). One banner per match; a reset/reload clears it.
+let celebratedFor = null;
+function maybeCelebrate() {
+  const host = document.getElementById("arena-celebration");
+  if (!host || !match) return;
+  if (match.status === "completed" && celebratedFor !== match.id) {
+    celebratedFor = match.id;
+    const names = { purple: "PURPLE", orange: "ORANGE" };
+    const w = match.winner ? (names[match.winner] || match.winner) : null;
+    host.innerHTML = "";
+    host.append(el("div", {
+      style: { margin: "8px 0", padding: "12px 16px", borderRadius: "8px",
+               border: "1px solid var(--green-bright, #4ADE80)",
+               background: "rgba(74, 222, 128, 0.08)",
+               fontSize: "18px", fontWeight: "700",
+               display: "flex", gap: "12px", alignItems: "center",
+               animation: "ba-pulse 1.2s ease-out" } },
+      "🏆 ",
+      w ? `${w} wins — verified by the Witness record` : "Competition complete — a draw is recorded",
+      el("span", { style: { flex: "1" } }),
+      el("button", { class: "btn small", onclick: () => {
+        const b = document.getElementById("tb-rematch");
+        if (b) b.click();
+      } }, "↺ rematch"),
+      el("a", { class: "btn small", href: `#/replay?match=${match.id}` }, "watch replay")));
+  } else if (match.status !== "completed" && celebratedFor !== match.id) {
+    host.innerHTML = "";      // new/reset match — banner goes away
+  }
+}
+
 function updateStatusChip() {
   const chip = document.getElementById("cc-status-chip");
   if (!chip) return;
@@ -577,6 +639,7 @@ function updateStatusChip() {
   chip.textContent = s ? (STATUS_LABELS[s] || s) : "no match";
   chip.className = "chip " + (s === "running" ? "green" : s === "completed" ? "green"
     : TERMINAL_STATES.has(s || "") ? "red" : s === "paused" ? "" : "");
+  maybeCelebrate();
   // start/resume vs pause/terminate enablement follows authoritative state
   const set = (id, on) => { const b = document.getElementById(id); if (b) b.disabled = !on; };
   const running = s === "running";
@@ -592,7 +655,11 @@ function updateBadges() {
   const turnBadge = document.getElementById("turn-badge");
   const turnLimitEl = document.getElementById("cc-turnlimit");
   if (match) {
+    // honest labeling: the execution classification rides the match config —
+    // anything that is not a live AI competition is labeled in the arena
+    const execMode = ((match.config || {}).execution_mode || "").toUpperCase();
     modeBadge.textContent = `${match.mode} · seed ${match.seed}` +
+      (execMode && execMode !== "LIVE" ? ` · ${execMode}` : "") +
       (match.kind === "twinforge" ? " · TWIN FORGE RESAMPLE" : match.kind !== "live" ? ` · ${match.kind}` : "");
     // v0.8.4: the ACTUAL turn limit — explicit "Unlimited" when none applies
     const mt = liveState?.max_turns ?? match.max_turns ?? null;
@@ -616,8 +683,10 @@ function updateBadges() {
 
 // ---------------------------------------------------------------- live events
 let feedSeq = 0;
+let lightRefreshTimer = null;
 function onEvent(ev) {
-  if (matchId && ev.match_id !== matchId) return;
+  if (!matchId || ev.match_id !== matchId) return;
+  if (ev.seq != null && events.some(e => e.seq === ev.seq)) return;
   events.push(ev);
   arena?.handleEvent(ev);
   notePhaseFromEvent(ev);
@@ -630,17 +699,21 @@ function onEvent(ev) {
   if (["action_accepted", "action_rejected", "model_response", "model_error", "agent_suspended",
     "match_completed", "match_terminated", "match_paused", "match_resumed", "turn_started",
     "match_created", "match_started", "match_reset"].includes(ev.type)) {
-    refreshLight();
-    if (window.__ccMatchOptionsRefresh) window.__ccMatchOptionsRefresh();
+    if (!lightRefreshTimer) lightRefreshTimer = setTimeout(() => {
+      lightRefreshTimer = null;
+      refreshLight();
+      if (window.__ccMatchOptionsRefresh) window.__ccMatchOptionsRefresh();
+    }, 150);
   }
 }
 
 async function refreshLight() {
   if (!matchId) return;
   try {
-    const { state } = await api.get(`/api/matches/${matchId}/state`);
+    const id = matchId;
+    const [{ state }, { match: m }] = await Promise.all([api.get(`/api/matches/${id}/state`), api.get(`/api/matches/${id}`)]);
+    if (id !== matchId) return;
     if (state) { liveState = state; arena?.setState(state); }
-    const { match: m } = await api.get(`/api/matches/${matchId}`);
     match = m;
     updateBadges();
     renderSides();
@@ -951,6 +1024,7 @@ async function newMatchModal() {
   const orangeSel = rosterSelect(rosters, "orange");
   const seedInput = el("input", { type: "number", value: "", placeholder: "scenario default" });
   const titleInput = el("input", { type: "text", placeholder: "auto from scenario" });
+  const preflightBox = el("div", { style: { marginTop: "8px", display: "flex", flexDirection: "column", gap: "2px" } });
   const form = el("div", {},
     el("div", { class: "form-grid" },
       el("label", { class: "field" }, "Scenario", scenSel),
@@ -961,10 +1035,42 @@ async function newMatchModal() {
       el("label", { class: "field" }, "Orange side roster", orangeSel)),
     el("div", { class: "muted", style: { fontSize: "11px", marginTop: "10px" } },
       "Rosters are built in the Team Builder. Each agent must be bound to an endpoint + model; agents whose endpoint is a mock are explicitly badged as testing fixtures."),
+    preflightBox,
   );
   let closeModal = () => {};   // v0.8.2: bound after openModal returns (TDZ fix)
   const { close } = openModal("new match", form, [/* buttons below */
     el("button", { class: "btn", onclick: () => closeModal() }, "cancel"),
+    el("button", { class: "btn", onclick: async () => {
+      // v0.8.5 (D12): mandatory preflight — every genuine competition is
+      // validated before creation; the report shows exactly what passed.
+      const roster = {};
+      if (purpleSel.value) roster.purple = { roster_id: purpleSel.value };
+      if (orangeSel.value) roster.orange = { roster_id: orangeSel.value };
+      const payload = {
+        scenario_id: scenSel.value,
+        title: titleInput.value || undefined,
+        seed: seedInput.value ? Number(seedInput.value) : undefined,
+        roster,
+      };
+      preflightBox.innerHTML = "";
+      preflightBox.append(el("div", { class: "muted" }, "validating configuration…"));
+      try {
+        const val = await api.post("/api/preflight", payload);
+        preflightBox.innerHTML = "";
+        for (const c of val.checks || []) {
+          preflightBox.append(el("div", { style: { fontSize: "11px" } },
+            el("span", { style: { color: c.ok ? "var(--green-bright)" : "var(--crimson-bright)" } },
+              c.ok ? "✓" : "✗"), " ", c.check, " — ",
+            el("span", { class: "muted" }, c.detail)));
+        }
+        preflightBox.dataset.fingerprint = val.fingerprint || "";
+        if (!val.ready) toast("preflight found problems — fix them before starting", "error");
+        else toast(`preflight ok — fingerprint ${String(val.fingerprint).slice(0, 10)}`);
+      } catch (e) {
+        preflightBox.innerHTML = "";
+        preflightBox.append(el("div", { class: "muted" }, `preflight failed: ${e.message}`));
+      }
+    } }, "run preflight"),
     el("button", { class: "btn primary", onclick: async () => {
       const roster = {};
       if (purpleSel.value) roster.purple = { roster_id: purpleSel.value };
@@ -975,6 +1081,7 @@ async function newMatchModal() {
           title: titleInput.value || undefined,
           seed: seedInput.value ? Number(seedInput.value) : undefined,
           roster,
+          preflight_fingerprint: preflightBox.dataset.fingerprint || undefined,
         });
         matchId = m.id;
         sessionStorage.setItem("cc_match", m.id);

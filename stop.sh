@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
-# Stop Black Arena.
+# Stop Black Arena gracefully (v0.8.5, D19).
+# SIGTERM triggers Black Arena's ordered shutdown: match runners persist
+# recoverable state and drain inference workers before the database closes.
+# SIGKILL is only used if the graceful drain does not finish in time.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DATA="${BLACK_ARENA_DATA:-$HERE/data}"
 PIDFILE="$DATA/server.pid"
+GRACE_SECONDS="${BLACK_ARENA_STOP_GRACE:-30}"
 if [ -f "$PIDFILE" ]; then
   PID=$(cat "$PIDFILE")
   if kill -0 "$PID" 2>/dev/null; then
     kill "$PID"
-    for i in $(seq 1 20); do kill -0 "$PID" 2>/dev/null || break; sleep 0.25; done
-    kill -9 "$PID" 2>/dev/null || true
-    echo "Black Arena stopped (pid $PID)"
+    waited=0
+    while kill -0 "$PID" 2>/dev/null; do
+      if [ "$waited" -ge "$((GRACE_SECONDS * 4))" ]; then
+        echo "graceful drain exceeded ${GRACE_SECONDS}s — sending SIGKILL; persistence is not guaranteed" >&2
+        kill -9 "$PID" 2>/dev/null || true
+        break
+      fi
+      sleep 0.25
+      waited=$((waited + 1))
+    done
+    echo "Black Arena stopped (pid $PID, waited $((waited / 4))s)"
   else
     echo "stale pidfile; process $PID not running"
   fi

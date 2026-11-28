@@ -65,14 +65,72 @@ def cmd_serve(args):
         f.write(str(os.getpid()))
     log_path = os.path.join(d, "server.log")
 
-    def _shutdown(signum, frame):
-        print(f"[black-arena] signal {signum}, shutting down", flush=True)
-        raise SystemExit(0)
+    # D19 (v0.8.5): graceful shutdown ordering. The signal handler only starts
+    # an ordered teardown in a helper thread; the main thread exits its serve
+    # loop normally and closes the database in its `finally` AFTER every
+    # writer has finished:
+    #   1. stop/drain match runners (each runner persists recoverable state
+    #      and drains its inference workers with a bounded wait)
+    #   2. wait briefly for in-flight HTTP handler threads
+    #   3. stop accepting requests (httpd.shutdown → serve_forever returns)
+    #   4. the main thread's finally closes the database — writers are done.
+    # The old build raised SystemExit from the signal handler, which tore the
+    # process down mid-write (conductor threads then wrote into a closed
+    # database — visible even in the v0.8.4 test suite as
+    # "Cannot operate on a closed database").
+    shutting_down = {"flag": False}
 
-    signal.signal(signal.SIGTERM, _shutdown)
-    signal.signal(signal.SIGINT, _shutdown)
+    def _shutdown(signum, frame):
+        if shutting_down["flag"]:
+            return
+        shutting_down["flag"] = True
+        print(f"[black-arena] signal {signum}, shutting down gracefully", flush=True)
+        threading.Thread(target=_do_shutdown, daemon=True).start()
+
+    def _do_shutdown():
+        import time as _t
+        ctx.shutting_down.set()
+        with ctx.tournament_lock:
+            tournaments = list(ctx.tournament_workers.values())
+            for worker in tournaments:
+                worker.stop()
+        runners = []
+        with ctx.runner_lock:
+            runners = list(ctx.runners.values())
+        report = []
+        for r in runners:
+            try:
+                report.append(r.shutdown_drain(timeout=5.0))
+            except Exception:
+                pass
+        for worker in tournaments:
+            if worker.thread and worker.thread.is_alive():
+                worker.thread.join(timeout=5.0)
+        if report:
+            print(f"[black-arena] drained {len(report)} match runner(s)",
+                  flush=True)
+        stuck = sum(1 for r in report if r.get("abandoned_threads"))
+        if stuck:
+            print(f"[black-arena] {stuck} inference call(s) still running — "
+                  "recoverable state persisted; abandoned on exit", flush=True)
+        # bounded wait for in-flight request handlers before the main
+        # thread closes the database (writers must finish first)
+        deadline = _t.monotonic() + 3.0
+        while _t.monotonic() < deadline:
+            busy = [t for t in threading.enumerate()
+                    if t is not threading.current_thread() and t.is_alive()
+                    and t.name.startswith("Thread-")]
+            if not busy:
+                break
+            _t.sleep(0.1)
+        try:
+            httpd.shutdown()           # serve_forever returns → finally
+        except Exception:
+            pass
 
     httpd = serve(ctx, host, port)
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
     print(f"[{APP_NAME}] v{__version__} ({ENGINE_NAME} engine)", flush=True)
     print(f"  command center: http://{host}:{port}", flush=True)
     print(f"  data dir:       {d}", flush=True)
@@ -89,7 +147,14 @@ def cmd_serve(args):
             os.remove(pid_path)
         except OSError:
             pass
-        ctx.db.close()
+        # Do not close handles beneath a writer that did not drain in time.
+        # Process exit closes them; a forced stop cannot promise persistence.
+        active_writers = [r for r in ctx.runners.values() if r._thread and r._thread.is_alive()]
+        active_tournaments = [w for w in ctx.tournament_workers.values() if w.thread and w.thread.is_alive()]
+        if not active_writers and not active_tournaments:
+            ctx.db.close()
+        else:
+            print("[black-arena] writers still active; recovery may be required", flush=True)
 
 
 def cmd_init(args):

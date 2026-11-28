@@ -61,7 +61,7 @@ export function statusChip(status) {
 }
 
 export function mockChip(endpointKind, model) {
-  const isMock = (endpointKind === "mock") || /mock/i.test(model || "");
+  const isMock = (endpointKind === "mock");
   return isMock ? el("span", { class: "chip mock", title: "explicitly labeled testing fixture — not real inference" }, "MOCK FIXTURE") : null;
 }
 

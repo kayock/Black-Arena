@@ -668,7 +668,7 @@ export class ArenaView {
   _drawFx(f, now) {
     const ctx = this.ctx;
     const k = Math.max(0.2, this.intensity);
-    const p = Math.min(1, (now - f.t0) / (f.dur / Math.max(0.5, k)));
+    const p = Math.max(0, Math.min(1, (now - f.t0) / (f.dur / Math.max(0.5, k))));
     if (f.kind === "ring") {
       ctx.strokeStyle = f.color;
       ctx.globalAlpha = 1 - p;

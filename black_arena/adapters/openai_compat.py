@@ -7,6 +7,7 @@ toggles, top_p, stop, etc.) per endpoint or per model binding and those
 parameters are preserved exactly — the adapter never overrides them.
 """
 
+import json
 from typing import Optional
 from .base import ModelAdapter, register, http_json, join_url, normalize_base, AdapterError, measure_latency
 from .profiles import profile_for
@@ -75,6 +76,12 @@ class OpenAICompatAdapter(ModelAdapter):
         for key in prof + ["stream"]:
             if key in params and params[key] is not None:
                 passthrough[key] = params[key]
+        if passthrough.get("stream"):
+            raise AdapterError("streaming responses are not supported by this adapter; select non-streaming", kind="config")
+        if self.kind == "llamacpp":
+            legacy = passthrough.pop("n_predict", None)
+            if legacy is not None and "max_tokens" not in passthrough:
+                passthrough["max_tokens"] = legacy
         payload.update(passthrough)
         if params.get("thinking") is not None and "reasoning_effort" not in passthrough:
             # generic thinking toggle: mapped to reasoning_effort for compat servers
@@ -91,25 +98,82 @@ class OpenAICompatAdapter(ModelAdapter):
         return self._parse_response(data)
 
     def _parse_response(self, data: dict) -> dict:
+        # D1 (v0.8.5): robust response parsing. Null content, structured
+        # content, reasoning-only responses, tool-call responses and malformed
+        # responses are handled explicitly here — a parser defect must never
+        # surface as an unhandled exception (the old build crashed with
+        # NameError: json on any non-string content), and internal reasoning
+        # is NEVER substituted for the model's answer text (that substitution
+        # would smuggle chain-of-thought into the action parser).
+        if not isinstance(data, dict):
+            raise AdapterError(f"malformed response (not an object): {str(data)[:300]}",
+                               kind="bad_response")
         choices = data.get("choices") or []
         if not choices:
+            err = data.get("error")
+            if err:
+                raise AdapterError(f"server error: {str(err)[:300]}", kind="bad_response")
             raise AdapterError(f"no choices in response: {str(data)[:300]}", kind="bad_response")
+        if not isinstance(choices, list):
+            raise AdapterError("malformed choices (expected list)", kind="bad_response")
         ch = choices[0]
+        if not isinstance(ch, dict):
+            raise AdapterError(f"malformed choice entry: {str(ch)[:300]}", kind="bad_response")
         msg = ch.get("message") or {}
+        if not isinstance(msg, dict):
+            msg = {}
+
         text = msg.get("content")
         if text is None and ch.get("text") is not None:
+            # legacy completions shape
             text = ch.get("text")
+        if isinstance(text, str):
+            content_text = text
+        elif text is None:
+            content_text = ""
+        elif isinstance(text, list):
+            # structured (multi-part) content: keep the human-visible text
+            # parts in order; non-text parts are not model prose
+            parts = []
+            for part in text:
+                if isinstance(part, str):
+                    parts.append(part)
+                elif isinstance(part, dict) and isinstance(part.get("text"), str):
+                    parts.append(part["text"])
+            content_text = "".join(parts)
+        else:
+            # any other structured content is serialized for the forensic
+            # record only — the action parser decides what to do with it
+            try:
+                content_text = json.dumps(text, ensure_ascii=False)
+            except (TypeError, ValueError):
+                content_text = str(text)
+
         reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+        if not isinstance(reasoning, str):
+            reasoning = ""
+        tool_calls = msg.get("tool_calls") or []
+
         usage = data.get("usage") or {}
+        if not isinstance(usage, dict):
+            usage = {}
+        def token_count(key):
+            val = usage.get(key)
+            if val is None:
+                return 0
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise AdapterError(f"invalid usage field: {key}", kind="bad_response")
+            return val
+        prompt_count, completion_count = token_count("prompt_tokens"), token_count("completion_tokens")
+        total_count = token_count("total_tokens") or prompt_count + completion_count
         return {
-            "text": text if isinstance(text, str) else json.dumps(text),
-            "reasoning": reasoning if isinstance(reasoning, str) else "",
+            "text": content_text,
+            "reasoning": reasoning,
+            "tool_calls": tool_calls if isinstance(tool_calls, list) else [],
             "usage": {
-                "prompt_tokens": int(usage.get("prompt_tokens", 0) or 0),
-                "completion_tokens": int(usage.get("completion_tokens", 0) or 0),
-                "total_tokens": int(usage.get("total_tokens", 0) or
-                                    (usage.get("prompt_tokens", 0) or 0) +
-                                    (usage.get("completion_tokens", 0) or 0)),
+                "prompt_tokens": prompt_count,
+                "completion_tokens": completion_count,
+                "total_tokens": total_count,
             },
             "finish_reason": ch.get("finish_reason"),
             "model": data.get("model", ""),

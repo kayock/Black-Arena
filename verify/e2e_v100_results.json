@@ -1,0 +1,252 @@
+{
+  "started_at": "2026-11-28T05:36:13.549391+00:00",
+  "finished_at": "2026-11-28T05:37:23.159265+00:00",
+  "workflows": [
+    {
+      "name": "W1 Connection Center + probe",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "endpoint registered and listed"
+        },
+        {
+          "ok": true,
+          "check": "connection probe reports model count"
+        },
+        {
+          "ok": true,
+          "check": "connection test executed (fixture world reachable)"
+        }
+      ],
+      "error": null,
+      "duration_s": 7.6
+    },
+    {
+      "name": "W2 Team creation + searchable picker",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "agent template selectable"
+        },
+        {
+          "ok": true,
+          "check": "endpoint selectable in agent slot"
+        },
+        {
+          "ok": true,
+          "check": "model picker is a searchable input (datalist)"
+        },
+        {
+          "ok": true,
+          "check": "roster saved and listed"
+        }
+      ],
+      "error": null,
+      "duration_s": 2.8
+    },
+    {
+      "name": "W3 Quick Match create + execute (FIXTURE)",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "Connection Center strip present"
+        },
+        {
+          "ok": true,
+          "check": "orange roster created for the quick match"
+        },
+        {
+          "ok": true,
+          "check": "fixture quick match is executing (status: running)"
+        },
+        {
+          "ok": true,
+          "check": "mode badge labels the fixture honestly (ai_escape_room \u00b7 seed 4320 \u00b7 FIXTURE)"
+        },
+        {
+          "ok": true,
+          "check": "fixture match completed (final status: completed)"
+        }
+      ],
+      "error": null,
+      "duration_s": 9.2
+    },
+    {
+      "name": "W4 Mandatory preflight (UI + API enforcement)",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "preflight ran from the Command Center modal"
+        },
+        {
+          "ok": true,
+          "check": "live match without preflight fingerprint refused with 409 (got 409)"
+        }
+      ],
+      "error": null,
+      "duration_s": 1.8
+    },
+    {
+      "name": "W5 Tournament create \u2192 progress \u2192 complete",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "bracket generated through the UI (tournament listed)"
+        },
+        {
+          "ok": true,
+          "check": "tournament progressed to completion in the background"
+        },
+        {
+          "ok": true,
+          "check": "standings visible"
+        }
+      ],
+      "error": null,
+      "duration_s": 8.0
+    },
+    {
+      "name": "W6 Spectator + commentary + celebration",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "commentary ticker present"
+        },
+        {
+          "ok": true,
+          "check": "witness stream present"
+        },
+        {
+          "ok": true,
+          "check": "score panels present"
+        },
+        {
+          "ok": true,
+          "check": "fixture match completed authoritatively (completed)"
+        },
+        {
+          "ok": true,
+          "check": "spectator's replayed stream contains the completion event"
+        },
+        {
+          "ok": true,
+          "check": "winner celebration banner shown from the authoritative record"
+        }
+      ],
+      "error": null,
+      "duration_s": 22.5
+    },
+    {
+      "name": "W7 SSE interruption \u2192 restart \u2192 replay",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "events streaming before restart (40 rows)"
+        },
+        {
+          "ok": true,
+          "check": "event history replayed from the persisted log after reconnect (30 rows, history=True)"
+        },
+        {
+          "ok": true,
+          "check": "witness record intact (completed matches listed)"
+        }
+      ],
+      "error": null,
+      "duration_s": 7.7
+    },
+    {
+      "name": "W8 One-click rematch",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "rematch created a NEW competition (one more)"
+        },
+        {
+          "ok": true,
+          "check": "rematch started (running)"
+        }
+      ],
+      "error": null,
+      "duration_s": 3.6
+    },
+    {
+      "name": "W9 Trophy Room + seasons",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "career records present"
+        },
+        {
+          "ok": true,
+          "check": "achievements gallery present"
+        },
+        {
+          "ok": true,
+          "check": "season created via UI"
+        },
+        {
+          "ok": true,
+          "check": "season marked active"
+        },
+        {
+          "ok": true,
+          "check": "season standings table renders"
+        }
+      ],
+      "error": null,
+      "duration_s": 3.7
+    },
+    {
+      "name": "W10 Restart + configuration persistence",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "endpoints persisted"
+        },
+        {
+          "ok": true,
+          "check": "rosters persisted"
+        },
+        {
+          "ok": true,
+          "check": "matches + witness records persisted"
+        },
+        {
+          "ok": true,
+          "check": "seasons persisted"
+        },
+        {
+          "ok": true,
+          "check": "season visible in UI after restart"
+        }
+      ],
+      "error": null,
+      "duration_s": 0.4
+    }
+  ],
+  "screenshots": [
+    "verify/screenshots-e2e/01-connection-center.png",
+    "verify/screenshots-e2e/02-team-builder.png",
+    "verify/screenshots-e2e/03-quickmatch-started.png",
+    "verify/screenshots-e2e/04-quickmatch-completed.png",
+    "verify/screenshots-e2e/05-preflight-modal.png",
+    "verify/screenshots-e2e/06-tournament-bracket.png",
+    "verify/screenshots-e2e/07-spectator.png",
+    "verify/screenshots-e2e/08-winner-celebration.png",
+    "verify/screenshots-e2e/09-after-restart.png",
+    "verify/screenshots-e2e/10-rematch.png",
+    "verify/screenshots-e2e/11-trophy-seasons.png",
+    "verify/screenshots-e2e/12-final-persistence.png"
+  ]
+}

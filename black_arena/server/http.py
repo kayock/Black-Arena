@@ -34,6 +34,9 @@ class AppContext:
         self.runners = {}          # match_id -> MatchRunner
         self.started_at = __import__("time").time()
         self.runner_lock = threading.Lock()
+        self.tournament_lock = threading.Lock()
+        self.tournament_workers = {}
+        self.shutting_down = threading.Event()
 
     def runner(self, match_id):
         with self.runner_lock:
@@ -89,6 +92,8 @@ class Handler(BaseHTTPRequestHandler):
     def _route(self, method: str):
         path, _, query_s = self.path.partition("?")
         try:
+            if self.ctx.shutting_down.is_set() and method != "GET":
+                raise ApiError(503, "application shutting down")
             # SSE stream
             if method == "GET" and path.startswith("/api/events/stream"):
                 self._serve_sse(query_s)
@@ -130,7 +135,15 @@ class Handler(BaseHTTPRequestHandler):
         from urllib.parse import parse_qs
         q = parse_qs(query_s)
         match_id = (q.get("match_id") or [None])[0]
-        sub = self.ctx.hub.subscribe(match_id=match_id)
+        # D13 (v0.8.5): a reconnecting client presents `since=<witness seq>`;
+        # persisted events after that seq are replayed from SQLite before the
+        # live stream resumes, so no event is lost across disconnects.
+        try:
+            since = int((q.get("since") or ["0"])[0] or 0)
+        except ValueError:
+            since = 0
+        sub = self.ctx.hub.subscribe(match_id=match_id,
+                                     since_seq=since if since else None)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
@@ -138,7 +151,24 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
         try:
+            if match_id:
+                try:
+                    rows = self.ctx.db.get_events(match_id, since_seq=max(0, since))
+                except Exception:
+                    self.wfile.write(sub._sse_frame("replay_error", {"match_id": match_id,
+                        "note": "persisted replay unavailable; reconnect to retry"}))
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
+                for ev in rows:
+                    self.wfile.write(sub._sse_frame("arena", {**ev, "match_id": match_id}))
+                    sub.advance(ev["seq"])
+                self.wfile.write(b":replay_complete\n\n")
+                self.wfile.flush()
             for chunk in sub.stream():
+                if self.ctx.shutting_down.is_set():
+                    self.close_connection = True
+                    break
                 self.wfile.write(chunk)
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -148,13 +178,27 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------ static
     def _serve_static(self, path: str):
-        base = os.path.abspath(self.ctx.frontend_dir)
+        # D18 (v0.8.5): canonical path containment. The old check was a plain
+        # string-prefix comparison (`full.startswith(base)`), which a sibling
+        # directory (`/arena-frontend`, `/arenaX`) satisfies; encoded traversal
+        # (%2e%2e) decodes before this point, and symlinks could point
+        # anywhere. Resolve every path to its real location and require the
+        # resolved path to be strictly inside the resolved frontend root.
+        import posixpath
+        from urllib.parse import unquote
+        base = os.path.realpath(self.ctx.frontend_dir)
         if path in ("/", ""):
             path = "/index.html"
-        rel = os.path.normpath(path.lstrip("/"))
-        full = os.path.abspath(os.path.join(base, rel))
-        if not full.startswith(base) or not os.path.isfile(full):
-            # SPA fallback for hash-routed pages is not needed, but 404 clearly
+        # decode percent-escapes, collapse dots/segments, strip query leftovers
+        rel = posixpath.normpath(unquote(path).lstrip("/"))
+        if rel in ("", "."):
+            rel = "index.html"
+        full = os.path.realpath(os.path.join(base, rel))
+        try:
+            contained = os.path.commonpath([base, full]) == base
+        except ValueError:
+            contained = False   # e.g. different roots — never serve
+        if not contained or not os.path.isfile(full):
             body = b"not found"
             self.send_response(404)
             self.send_header("Content-Type", "text/plain")

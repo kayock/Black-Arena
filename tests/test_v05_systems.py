@@ -41,9 +41,14 @@ class TestCognition(AppHarness):
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "reactive1",
                                    "endpoint_id": epid, "model": "mo", "params": {}}]},
         }
+        # v1.0.0 contract: pass the SAME payload to preflight and creation —
+        # the classified-live configuration carries the mandatory stamp
+        payload = {"scenario_id": "sandbox_blank", "title": "cognition",
+                   "roster": roster, "seed": 99}
+        _, pf = self.api(base, "POST", "/api/preflight", payload)
+        assert pf["ready"], f"preflight failed: {pf['checks']}"
         _, res = self.api(base, "POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": "cognition",
-                           "roster": roster, "seed": 99})
+                          {**payload, "preflight_fingerprint": pf["fingerprint"]})
         return res["match"]["id"]
 
     def test_plan_and_beliefs_become_game_artifacts(self):

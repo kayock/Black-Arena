@@ -14,7 +14,7 @@ from typing import Optional, List, Dict, Any
 
 from ..util.jsonutil import now_iso
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 9  # D17 (v0.8.5): kept in lockstep with the highest migration below
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -118,6 +118,14 @@ CREATE TABLE IF NOT EXISTS lessons (
     falsifier TEXT DEFAULT '',
     source_match_id TEXT DEFAULT '',
     approved INTEGER DEFAULT 0,
+    created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS seasons (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    note TEXT DEFAULT '',
+    starts_at TEXT,
+    ends_at TEXT DEFAULT '',
     created_at TEXT
 );
 CREATE TABLE IF NOT EXISTS tournaments (
@@ -326,6 +334,7 @@ class Database:
         self._readers: list = []
         self._reader_lock = threading.Lock()
         self._reader_i = 0
+        self._wlocal = threading.local()   # per-thread writer connections
 
     # ------------------------------------------------------------ migrations
     def _migrate(self):
@@ -370,6 +379,41 @@ class Database:
             except sqlite3.OperationalError:
                 pass
             self._conn.execute("PRAGMA user_version=6")
+        if version < 7:
+            # v0.8.5 / D5 migration: fixture flags that were derived from
+            # display-name substrings are cleared. Before v0.8.5 the create
+            # path auto-set fixture=1 when the NAME contained mock/fixture and
+            # there was no way to declare a fixture explicitly — so for
+            # kind != 'mock' every fixture=1 row is name-derived, never a
+            # deliberate declaration. Genuine fixtures used the builtin mock
+            # kind and keep their classification. Additive, reversible, and
+            # preserves every match record (research summaries re-derive from
+            # endpoint metadata at query time).
+            self._conn.execute(
+                "UPDATE endpoints SET fixture=0 WHERE fixture=1 AND kind != 'mock'")
+            self._conn.execute("PRAGMA user_version=7")
+        if version < 8:
+            # v0.8.5/M1 (D8/D9): deterministic brackets reference rounds by
+            # (round_no, seq); the seq column identifies a match's position
+            # within its round. Additive, preserves every existing round.
+            try:
+                self._conn.execute(
+                    "ALTER TABLE tournament_rounds ADD COLUMN seq INTEGER DEFAULT 0")
+            except sqlite3.OperationalError:
+                pass
+            self._conn.execute("PRAGMA user_version=8")
+        if version < 9:
+            # M5 (v1.0.0): seasons — additive columns + table. Existing rows
+            # keep season_id '' (unseasoned) and remain fully compatible.
+            try:
+                self._conn.execute("ALTER TABLE matches ADD COLUMN season_id TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
+            try:
+                self._conn.execute("ALTER TABLE tournaments ADD COLUMN season_id TEXT DEFAULT ''")
+            except sqlite3.OperationalError:
+                pass
+            self._conn.execute("PRAGMA user_version=9")
         # busy timeout for concurrent access (Phase 1)
         self._conn.execute("PRAGMA busy_timeout=10000")
         self._conn.commit()
@@ -395,21 +439,66 @@ class Database:
             return self._readers[self._reader_i]
 
     def execute(self, sql: str, args: tuple = ()):
-        with self._lock:
-            cur = self._conn.execute(sql, args)
-            self._conn.commit()
+        # v0.8.5 (D19/D8): bounded write-lock acquisition. A writer that dies
+        # or stalls while holding the lock must never hang background workers
+        # forever — after 30 s the write fails with an honest, catchable
+        # error (tournament rounds record it; runners surface it).
+        if not self._lock.acquire(timeout=30.0):
+            raise sqlite3.OperationalError(
+                "database write lock unavailable after 30s — a concurrent "
+                "writer stalled; retry or restart the application")
+        try:
+            # v0.8.5: per-thread write connections. Sharing ONE sqlite3 handle
+            # across threads (check_same_thread=False) serialized some
+            # statements indefinitely in multi-writer runs (tournament worker
+            # blocked inside a C-level execute while every lock was free).
+            # One connection per writer thread keeps SQLite's own locking
+            # semantics intact; self._lock remains the single-writer gate.
+            cur = self._wconn().execute(sql, args)
+            self._wconn().commit()
             return cur
+        finally:
+            self._lock.release()
+
+    def _wconn(self) -> sqlite3.Connection:
+        """Thread-local writer connection (WAL, bounded busy timeout)."""
+        c = getattr(self._wlocal, "conn", None)
+        if c is None:
+            # isolation_level=None → true autocommit: no implicit implicit
+            # BEGIN/COMMIT pairing in legacy mode, every statement commits
+            # atomically on its own. Legacy implicit transactions combined
+            # with multi-thread polling deadlocked writers indefinitely.
+            c = sqlite3.connect(self.path, check_same_thread=True, timeout=10.0,
+                                isolation_level=None)
+            c.row_factory = sqlite3.Row
+            c.execute("PRAGMA busy_timeout=10000")
+            c.execute("PRAGMA synchronous=NORMAL")
+            c.execute("PRAGMA foreign_keys=ON")
+            self._wlocal.conn = c
+        return c
 
     def query(self, sql: str, args: tuple = ()) -> List[sqlite3.Row]:
         # reads never take the writer lock (v0.7 contention fix)
         conn, lk = self._reader()
         with lk:
-            return conn.execute(sql, args).fetchall()
+            cur = conn.execute(sql, args)
+            try:
+                return cur.fetchall()
+            finally:
+                # v0.8.5: ALWAYS close the statement. fetchone()/partial
+                # fetches used to leave the read transaction OPEN on the
+                # pooled connection — a permanently open WAL snapshot blocks
+                # the writer indefinitely (the tournament-worker hang).
+                cur.close()
 
     def query_one(self, sql: str, args: tuple = ()) -> Optional[sqlite3.Row]:
         conn, lk = self._reader()
         with lk:
-            return conn.execute(sql, args).fetchone()
+            cur = conn.execute(sql, args)
+            try:
+                return cur.fetchone()
+            finally:
+                cur.close()
 
     def close(self):
         with self._lock:
@@ -726,6 +815,20 @@ class Database:
         data.setdefault("created_at", now_iso())
         data["result"] = json.dumps(data.get("result") or {}, ensure_ascii=False)
         self._upsert("tournament_rounds", data)
+
+    # ------------------------------------------------------------ seasons
+    def upsert_season(self, data: dict):
+        data.setdefault("created_at", now_iso())
+        self._upsert("seasons", data)
+
+    def get_season(self, sid: str) -> Optional[dict]:
+        return self._get("seasons", sid)
+
+    def list_seasons(self) -> List[dict]:
+        return self._list("seasons", order="created_at")
+
+    def delete_season(self, sid: str):
+        self._delete("seasons", sid)
 
     def list_tournament_rounds(self, tid: str) -> List[dict]:
         rows = self.query("SELECT * FROM tournament_rounds WHERE tournament_id=? "

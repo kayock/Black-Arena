@@ -32,11 +32,28 @@ class FakeOpenAIHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.rstrip("/").endswith("/models"):
-            self._json({"data": [{"id": m} for m in (self.server.models or ["fixture-alpha", "fixture-beta"])]})
+            # offer exactly what this fixture can execute: explicit models,
+            # else everything scripted, else the built-in demo ids
+            offered = (list(self.server.models or []) or list(self.server.scripts.keys())
+                       or ["fixture-alpha", "fixture-beta"])
+            self._json({"data": [{"id": m} for m in offered]})
         else:
             self._json({"error": "not found"}, 404)
 
     def do_POST(self):
+        # runtime degradation toggles (set AFTER match creation): broken mode
+        # returns 500, slow mode delays — used to verify runtime failure
+        # tolerance honestly, without tripping creation-time validation
+        if getattr(self.server, "broken", False):
+            body = b"boom"
+            self.send_response(500)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        delay = getattr(self.server, "slow_seconds", 0) or 0
+        if delay:
+            time.sleep(delay)
         if not self.path.rstrip("/").endswith("/chat/completions"):
             self._json({"error": "not found"}, 404)
         length = int(self.headers.get("Content-Length") or 0)
@@ -154,6 +171,14 @@ class FakeInferenceWorld:
 
     def script(self, model, responses):
         self.openai.scripts[model] = list(responses)
+
+    def break_openai(self):
+        """Degradate the good fixture to HTTP 500 at runtime (models listing
+        keeps working so creation-time validation is unaffected)."""
+        self.openai.broken = True
+
+    def slow_openai(self, seconds):
+        self.openai.slow_seconds = seconds
 
 
 import unittest

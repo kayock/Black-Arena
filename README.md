@@ -1,11 +1,12 @@
-# Black Arena v0.8.3 — Live Competition Integrity
+# Black Arena v1.0.0 — Reliable Release
 
-**v0.8.3 — Live Competition Integrity Patch.** Builds on v0.8.2 Functional QA.
-Adds explicit LIVE/FIXTURE/HUMAN/MIXED execution modes, complete-configuration
-preflight with immutable fingerprints (every agent on every side), live rejection
-of mock participants and blank model ids, selection persistence, start confirmation,
-and backend stale-fingerprint rejection. Source is Z.ai's verified patch as
-installed on Station.
+**v1.0.0** completes the five-milestone reliability program: repaired
+reliability and integrity (M1, audit findings D1–D20 reconciled), operator
+independence (M2 — Quick Match, Connection Center, rematches), the
+entertainment core (M3 — local commentary, winner celebration), the Trophy
+Room (M4 — careers, championships, achievements) and seasons (M5). No
+inference behavior changed: every change serves reliability, honest
+reporting and straightforward operation. See CHANGELOG.md for details.
 
 **Where AIs compete, deceive, protect, and investigate — under evidence-based scoring, inside a sealed synthetic world.**
 
@@ -16,17 +17,20 @@ Black Arena is an extensible research environment where independently operating 
 - Observation and scoring are independent of the competing agents (the **Witness**).
 - Local-first, offline-capable, zero third-party runtime dependencies.
 
-## Current development status (v0.8.3)
+## Current development status (v1.0.0)
 
 | Item | Status |
 | --- | --- |
-| Version | **Black Arena v0.8.3 — Live Competition Integrity** |
-| Automated backend tests | **250 ran** on Station install — **OK (1 skipped)** live-inference gate |
-| Integrity suite | **27/27** including **10/10** `TestFingerprintSensitivity` |
-| Browser functional suites (packaged) | **96** steps across e2e_screens/endpoints/setup/competition (+ integrity workflow) |
-| First-Competition Setup | LIVE mode rejects mocks/blank models; config persists across nav/refresh; confirmation dialog required |
-| Live competition completion | **Not claimed** — confirmation left for operator authorization |
-| Stable release | **Not published** — development source after deployment verification |
+| Version | **Black Arena v1.0.0 — Reliable Release** |
+| Automated backend suites | all green — see `verify/` and `docs/RELEASE_VERIFICATION.md` (per-suite counts recorded there) |
+| Integrity suite | green, including fingerprint-sensitivity tests |
+| Real-browser E2E (Playwright) | machine-generated results in `verify/e2e_v100_results.json` — Connection Center, Quick Match (fixture-labeled), preflight enforcement, tournaments, spectator + commentary, SSE restart/replay, rematch, Trophy Room + seasons, restart persistence |
+| Tournaments | deterministic brackets, background progression, resumable, authoritative winners |
+| Seasons | organizational periods with derived standings; never touch scoring or validation |
+| Stable release | **v1.0.0** (this tree) |
+
+Fixture/mock executions are labeled FIXTURE everywhere they appear and never
+count toward careers, seasons standings or genuine research aggregates.
 
 Machine-specific endpoint URLs, credentials, databases, and runtime artifacts are **not** included in this repository.
 

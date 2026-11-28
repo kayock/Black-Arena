@@ -24,7 +24,10 @@ function optionList(items, mapFn) {
 }
 
 function isFixture(e) {
-  return (e.kind === "mock") || e.fixture || /mock|fixture/i.test(e.name || "");
+  // D5 (v0.8.5): fixture status is explicit metadata or the mock adapter kind
+  // — display-name substrings never classify an endpoint (a genuine server
+  // named "Mockingbird Workstation" is a genuine server).
+  return (e.kind === "mock") || !!e.fixture;
 }
 
 export async function renderSetup(container) {
@@ -433,6 +436,7 @@ export async function renderSetup(container) {
       seed: cfg.seed,
       budget,
       energy: cfg.energy,
+      config: cfg.energy ? { energy_sources: [] } : {},
       role_reversal: cfg.role_reversal || undefined,
       roster: {
         purple: { agents: [{ template_id: cfg.purple_role, id: "p1",
@@ -601,7 +605,11 @@ export async function renderSetup(container) {
         } catch (e) {
           toast(`match created but failed to start: ${e.message}`, "error");
         }
-        location.hash = "#/spectator";
+        // D3 (v0.8.5): go straight to the FUNCTIONAL animated arena — the
+        // Command Center. The old flow navigated to an incomplete spectator
+        // page; the Command Center IS the live view (fullscreen Spectator
+        // remains available from it).
+        location.hash = "#/command";
       } }, "start — confirmed"),
     ]);
   }
