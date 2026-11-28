@@ -370,7 +370,12 @@ def validate_competition_config(db, body: dict) -> dict:
     # and the fingerprint must bind them (not just the reference id).
     resolved_roster = {}
     for team, side in roster.items():
-        if isinstance(side, dict) and side.get("roster_id") and not side.get("agents"):
+        if isinstance(side, dict) and side.get("roster_id") and side.get("agents"):
+            checks.append({"check": f"{team} roster", "ok": False,
+                           "detail": "choose either saved roster or explicit agents, not both"})
+            return {"ready": False, "checks": checks, "config": None,
+                    "fingerprint": None, "classification": None}
+        if isinstance(side, dict) and side.get("roster_id"):
             r = db.get_roster(side["roster_id"])
             if not r:
                 checks.append({"check": f"{team} roster", "ok": False,
