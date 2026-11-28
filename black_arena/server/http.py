@@ -62,16 +62,27 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_body(self):
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            raise ApiError(400, "invalid Content-Length")
+        if length < 0:
+            self.close_connection = True
+            raise ApiError(400, "invalid Content-Length")
         if length > MAX_BODY:
+            self.close_connection = True
             raise ApiError(413, "request body too large")
         raw = self.rfile.read(length) if length else b""
         if not raw:
             return {}
         try:
-            return json.loads(raw.decode("utf-8"))
-        except json.JSONDecodeError as e:
+            obj = json.loads(raw.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
             raise ApiError(400, f"invalid JSON body: {e}")
+        if not isinstance(obj, dict):
+            raise ApiError(400, "JSON body must be an object")
+        return obj
 
     # ------------------------------------------------------------ methods
     def do_GET(self):
