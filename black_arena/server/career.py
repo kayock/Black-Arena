@@ -31,13 +31,30 @@ def _match_cfg(db, m):
     return cfg if isinstance(cfg, dict) else {}
 
 
+def recorded_execution(events):
+    """Read the first recorded execution classification, never current settings."""
+    for event in events:
+        payload = event.get("payload") or {}
+        if event.get("type") == "world_event" and payload.get("kind") == "execution_classification":
+            data = payload.get("data")
+            if isinstance(data, dict) and all(k in data for k in
+                    ("classification", "verification", "agents", "note")):
+                return data
+    return None
+
+
 def _match_is_fixture(db, m):
     """D6 semantics: recorded classification first, endpoint kinds fallback."""
     cfg = _match_cfg(db, m)
     mode = cfg.get("execution_mode") or ""
     if mode == "fixture":
         return True
-    if mode:
+    if m.get("id"):
+        provenance = recorded_execution(db.get_events(m["id"]))
+        if provenance is not None:
+            return any(a.get("inference") in ("mock_inference_fixture", "programmed_or_unknown")
+                       for a in provenance["agents"].values())
+    if mode and mode != "mixed":
         return False
     eps = []
     for team, side in (m.get("roster") or {}).items():
@@ -46,7 +63,8 @@ def _match_is_fixture(db, m):
                 ep = db.get_endpoint(a["endpoint_id"])
                 if ep is not None:
                     eps.append(ep)
-    return bool(eps) and all(is_fixture_endpoint(e) for e in eps)
+    return bool(eps) and (any(is_fixture_endpoint(e) for e in eps) if mode == "mixed"
+                          else all(is_fixture_endpoint(e) for e in eps))
 
 
 def model_teams(match):
