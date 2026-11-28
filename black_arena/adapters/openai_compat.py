@@ -44,17 +44,23 @@ class OpenAICompatAdapter(ModelAdapter):
     def discover(self, endpoint: dict) -> list:
         data = http_json(self._models_url(endpoint), headers=self._headers(endpoint),
                          timeout=endpoint.get("params", {}).get("timeout", 15) or 15)
-        models = data.get("data") or data.get("models") or []
+        if not isinstance(data, dict):
+            raise AdapterError("model discovery response must be an object", kind="bad_response")
+        models = data.get("data", data.get("models"))
+        if not isinstance(models, list):
+            raise AdapterError("model discovery response lacks a model list", kind="bad_response")
         out = []
         for m in models:
             if isinstance(m, str):
                 out.append({"id": m, "label": m})
             elif isinstance(m, dict):
                 mid = m.get("id") or m.get("name") or ""
-                if mid:
+                if isinstance(mid, str) and mid.strip():
                     out.append({"id": mid,
                                 "label": m.get("owned_by") and f"{mid} ({m.get('owned_by')})" or mid,
                                 "context": m.get("context_window") or m.get("max_model_len") or None})
+        if models and len(out) != len(models):
+            raise AdapterError("invalid model discovery entry", kind="bad_response")
         return out
 
     def test(self, endpoint: dict) -> dict:
