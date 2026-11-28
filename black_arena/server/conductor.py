@@ -243,9 +243,12 @@ class MatchRunner:
                             or any(_agent_drift(va, aa)
                                    for va, aa in zip(v_agents, a_agents)):
                         drift.append(team)
-                from .integrity import endpoint_config_hash
+                from .integrity import endpoint_config_hash, participant_config_hash
                 for team, entries in (validated.get("roster") or {}).items():
                     for va, aa in zip(entries, actual.get(team) or []):
+                        if va.get("participant_hash") and va["participant_hash"] != participant_config_hash(self.db.get_participant(aa.get("participant_id") or "")):
+                            if team not in drift:
+                                drift.append(team)
                         if va.get("endpoint_hash") and va["endpoint_hash"] != endpoint_config_hash(self.db.get_endpoint(aa.get("endpoint_id") or "")):
                             if team not in drift:
                                 drift.append(team)
