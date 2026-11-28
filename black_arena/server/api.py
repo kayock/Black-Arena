@@ -740,7 +740,9 @@ def _match_rematch(ctx, rest, query, body):
     if m["status"] not in ("completed", "terminated", "failed", "cancelled"):
         raise ApiError(400, "only finished matches can be rematched "
                             f"(current status: {m['status']})")
-    roster = m.get("roster") or {}
+    # Reuse the resolved competitors, not mutable saved-roster references.
+    roster = {team: {k: v for k, v in side.items() if k != "roster_id"}
+              for team, side in (m.get("roster") or {}).items()}
     cfg = m.get("config") or {}
     body_new = {
         "scenario_id": m["scenario_id"],
