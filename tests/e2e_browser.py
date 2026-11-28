@@ -244,7 +244,8 @@ def main():
             # per-endpoint connection test button works
             page.click("button:has-text('test')")
             page.wait_for_timeout(1500)
-            check(e, True, "connection test executed (fixture world reachable)")
+            probe = app.api("POST", "/api/endpoints/" + next(x["id"] for x in app.api("GET", "/api/endpoints")["endpoints"] if x["name"] == "Fixture World (E2E)") + "/test")
+            check(e, probe["test"]["ok"], "connection test confirmed fixture world reachable")
             shot("01-connection-center")
         workflow("W1 Connection Center + probe", lambda e: w1(e))
 
@@ -287,7 +288,7 @@ def main():
         # ---------------------------------------------------------- W3
         def w3(e):
             page.goto(app.base + "/#/quickmatch")
-            page.wait_for_selector("text=QUICK MATCH", timeout=15000)
+            page.wait_for_selector(".screen .panel-title:has-text('CONNECTIONS')", timeout=20000)
             body_txt = page.inner_text("body")
             check(e, "CONNECTIONS" in body_txt, "Connection Center strip present")
             # a second roster for the orange side
@@ -303,10 +304,11 @@ def main():
                       if r["name"] == "E2E Rivals"]
             check(e, len(rivals) == 1, "orange roster created for the quick match")
             page.reload()
-            page.wait_for_selector("text=QUICK MATCH", timeout=15000)
-            sels = page.locator("select")
-            sels.nth(1).select_option(index=1)   # purple roster
-            sels.nth(2).select_option(index=1)   # orange roster
+            page.wait_for_selector(".screen .panel-title:has-text('CONNECTIONS')", timeout=20000)
+            sels = page.locator(".screen select")
+            sels.nth(0).select_option("sandbox_blank")
+            sels.nth(1).select_option(label="E2E Team (1 agents)")
+            sels.nth(2).select_option(rivals[0]["id"])
             page.click("text=fixture test")
             page.wait_for_selector("#cc-status-chip", timeout=15000)
             page.wait_for_timeout(2500)
