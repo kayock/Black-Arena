@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.3 — Process safety and inference configuration integrity
+
+- Validate Linux process ownership before trusting PID files or signaling a server; refuse uncertain ownership.
+- Apply backend-specific thinking profiles, preserving explicit reasoning and chat template parameters. Generic compatible low reasoning is not guaranteed to disable reasoning.
+- Bind external participant registration metadata to preflight fingerprints without including credentials or transient heartbeat/status data.
+- Add 21 regression cases; report skipped test reasons in CI. The audit branch passed 372 Python tests (one skipped) and all 11 Chromium workflows using scripted inference fixtures. Real local inference is not independently verified.
+
 ## v1.0.2 — Upgrade and competition reliability
 
 - Recover missing seasons tables in older and already-marked schema 9 databases via additive migration 10.
