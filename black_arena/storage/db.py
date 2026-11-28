@@ -14,7 +14,7 @@ from typing import Optional, List, Dict, Any
 
 from ..util.jsonutil import now_iso
 
-SCHEMA_VERSION = 9  # D17 (v0.8.5): kept in lockstep with the highest migration below
+SCHEMA_VERSION = 10  # keep in lockstep with the highest migration below
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -414,6 +414,20 @@ class Database:
             except sqlite3.OperationalError:
                 pass
             self._conn.execute("PRAGMA user_version=9")
+        if version < 10:
+            # Repair historical v9 upgrades which omitted the seasons table.
+            # Fresh installs already contain it; preserve all existing rows.
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS seasons (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    note TEXT DEFAULT '',
+                    starts_at TEXT,
+                    ends_at TEXT DEFAULT '',
+                    created_at TEXT
+                )
+            """)
+            self._conn.execute("PRAGMA user_version=10")
         # busy timeout for concurrent access (Phase 1)
         self._conn.execute("PRAGMA busy_timeout=10000")
         self._conn.commit()
