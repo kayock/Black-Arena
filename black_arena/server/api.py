@@ -2755,20 +2755,26 @@ def _match_classification(ctx, mid):
             roster = json.loads(roster or "{}")
         except Exception:
             roster = {}
-    # rebuild bindings enough for classification
-    bindings = {}
-    for team, side in (roster or {}).items():
-        for a in (side.get("agents") or []):
-            ep = ctx.db.get_endpoint(a.get("endpoint_id") or "") \
-                if a.get("endpoint_id") else None
-            bindings[a.get("id")] = {
-                "endpoint_id": a.get("endpoint_id"),
-                "endpoint_kind": "human" if a.get("human") else
-                ("mock" if ep and (ep.get("fixture") or ep.get("kind") == "mock")
-                 else (ep or {}).get("kind") or ""),
-                "participant_id": a.get("participant_id")}
-    prov = classify_execution(bindings, ctx.db)
     events = ctx.db.get_events(mid)
+    # Historical provenance must survive endpoint edits and deletion.
+    from .career import recorded_execution
+    prov = recorded_execution(events)
+    source = "witness"
+    if prov is None:
+        source = "current_configuration_fallback"
+        # rebuild bindings enough for classification
+        bindings = {}
+        for team, side in (roster or {}).items():
+            for a in (side.get("agents") or []):
+                ep = ctx.db.get_endpoint(a.get("endpoint_id") or "") \
+                    if a.get("endpoint_id") else None
+                bindings[a.get("id")] = {
+                    "endpoint_id": a.get("endpoint_id"),
+                    "endpoint_kind": "human" if a.get("human") else
+                    ("mock" if ep and (ep.get("fixture") or ep.get("kind") == "mock")
+                     else (ep or {}).get("kind") or ""),
+                    "participant_id": a.get("participant_id")}
+        prov = classify_execution(bindings, ctx.db)
     ev = {"model_requests": sum(1 for e in events if e["type"] == "model_request"),
           "model_responses": sum(1 for e in events if e["type"] == "model_response"),
           "model_errors": sum(1 for e in events if e["type"] == "model_error"),
@@ -2789,6 +2795,7 @@ def _match_classification(ctx, mid):
             cfg = {}
     return {"match_id": mid, "classification": prov["classification"],
             "verification": prov["verification"], "agents": prov["agents"],
+            "classification_source": source,
             "note": prov["note"], "evidence": ev,
             # v0.8.3: configuration-integrity chain — requested vs validated vs
             # actual, plus both seed values (requested and engine-effective)
