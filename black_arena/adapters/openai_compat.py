@@ -83,9 +83,21 @@ class OpenAICompatAdapter(ModelAdapter):
             if legacy is not None and "max_tokens" not in passthrough:
                 passthrough["max_tokens"] = legacy
         payload.update(passthrough)
-        if params.get("thinking") is not None and "reasoning_effort" not in passthrough:
-            # generic thinking toggle: mapped to reasoning_effort for compat servers
-            payload["reasoning_effort"] = "low" if params["thinking"] in (False, "off") else "medium"
+        if params.get("thinking") is not None:
+            mode = "off" if params["thinking"] in (False, "off") else "on"
+            mapping = profile_for(self.kind).get("thinking", {}).get(mode, {})
+            for key, value in mapping.items():
+                # Explicit backend controls always win. Preserve unrelated
+                # chat template arguments when applying the generic toggle.
+                if key == "chat_template_kwargs":
+                    if "reasoning_effort" in passthrough:
+                        continue
+                    explicit = payload.get(key, {})
+                    if not isinstance(explicit, dict):
+                        raise AdapterError("chat_template_kwargs must be an object", kind="config")
+                    payload[key] = {**value, **explicit}
+                elif key not in payload and "chat_template_kwargs" not in passthrough:
+                    payload[key] = value
         return payload
 
     def complete(self, endpoint: dict, model: str, messages: list,
