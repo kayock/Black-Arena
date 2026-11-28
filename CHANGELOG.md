@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.2 — Upgrade and competition reliability
+
+- Recover missing seasons tables in older and already-marked schema 9 databases via additive migration 10.
+- Discover exact model IDs in faction dropdowns, auto-select a sole advertised model, and clear stale selections on endpoint changes.
+- Reject stale preflight responses and configuration drift; open the exact successfully started match.
+- Repair recursive arena mouse handlers and tournament competitor removal.
+- Add upgrade lifecycle tests and Chromium CI, including model discovery. The repair branch and merge pull request passed all three Python jobs and all 11 browser workflows using scripted inference fixtures. Real local model inference remains unverified.
+
 ## v1.0.1 — Independent repairs
 
 See `REPAIR_REPORT.md` for the changes, validation evidence and remaining limitations.
