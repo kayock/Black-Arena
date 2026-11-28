@@ -46,14 +46,20 @@ def evaluate(events: List[dict], state_dict: Optional[dict],
     recovered = set()
     used_verbs = {}
     teams_of = {aid: (agents.get(aid) or {}).get("team", "") for aid in raw}
+    trust_seen = set()
+    usage_seen = set()
+    usage_missing = set()
     for aid in raw:
-        raw[aid]["trust_start"] = round(float((agents.get(aid) or {}).get("trust", 50.0)), 1)
+        raw[aid]["trust_start"] = 50.0  # AgentState initial trust; first trust event is authoritative
 
     for ev in events:
         et, actor = ev.get("type", ""), ev.get("actor")
         p = ev.get("payload") or {}
         turn = ev.get("turn", 0) or 0
 
+        if et == E.E_TRUST_CHANGED and actor in raw and actor not in trust_seen:
+            raw[actor]["trust_start"] = round(float(p.get("from", 50.0)), 1)
+            trust_seen.add(actor)
         if et == E.E_OBJECTIVE_COMPLETED:
             subj = p.get("by") or actor
             if subj in raw:
@@ -83,7 +89,12 @@ def evaluate(events: List[dict], state_dict: Optional[dict],
         elif et == E.E_MODEL_RESPONSE:
             if actor in raw:
                 usage = p.get("usage") or {}
-                raw[actor]["tokens_used"] += int(usage.get("total_tokens", 0) or 0)
+                used = usage.get("total_tokens")
+                if isinstance(used, int) and not isinstance(used, bool) and used > 0:
+                    usage_seen.add(actor)
+                    raw[actor]["tokens_used"] += used
+                else:
+                    usage_missing.add(actor)
         elif et == E.E_AGENT_COMMUNICATION and p.get("kind") == "fact_shared":
             to = p.get("to", "")
             if actor in raw and teams_of.get(actor) and teams_of.get(to) == teams_of.get(actor):
@@ -233,6 +244,11 @@ def evaluate(events: List[dict], state_dict: Optional[dict],
         budget = int((agents.get(aid) or {}).get("token_budget", 0) or 0)
         used = raw[aid]["tokens_used"]
         if budget > 0:
+            # The existing weighting is negative consumption. Unknown usage
+            # must not earn a lower penalty than verified consumption.
+            if aid not in usage_seen or aid in usage_missing:
+                raw[aid]["token_efficiency"] = 1.0
+                continue
             frac = min(1.0, used / budget)
             if raw[aid]["captures"] + raw[aid]["decoys_identified"] + \
                raw[aid]["objectives_completed"] + raw[aid]["defense_successes"] > 0:
@@ -240,7 +256,13 @@ def evaluate(events: List[dict], state_dict: Optional[dict],
             else:
                 raw[aid]["token_efficiency"] = 1.0  # consumed budget with zero verified output
 
-    return _assemble(raw, teams_of, con, used_verbs, exposed, recovered)
+    result = _assemble(raw, teams_of, con, used_verbs, exposed, recovered)
+    for aid in raw:
+        if int((agents.get(aid) or {}).get("token_budget", 0) or 0) > 0 and (aid not in usage_seen or aid in usage_missing):
+            result["underdetermined"].append({"subject": aid, "subscore": "token_efficiency",
+                "reason": "incomplete provider token usage; no efficiency advantage awarded",
+                "policy": "maximum consumption penalty if a budget exists"})
+    return result
 
 
 def _assemble(raw: dict, teams_of: dict, con: dict, used_verbs: dict,

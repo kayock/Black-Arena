@@ -27,8 +27,12 @@ import { renderCompare } from "./screens/compare.js";
 import { renderArchitecture } from "./screens/architecture.js";
 import { renderSpectator } from "./screens/spectator.js";
 import { renderSetup } from "./screens/setup.js";
+import { renderQuickMatch } from "./screens/quickmatch.js";
+import { renderTrophy } from "./screens/trophy.js";
 
 const SCREENS = {
+  quickmatch: { title: "Quick Match", sub: "one screen from launch to a running competition", fn: renderQuickMatch },
+  trophy: { title: "Trophy Room", sub: "careers, championships, achievements — from the verified record", fn: renderTrophy },
   command: { title: "Command Center", sub: "live arena, team panels, witness feed", fn: renderCommand },
   endpoints: { title: "Model & Endpoint Manager", sub: "configure inference providers — nothing is hardcoded", fn: renderEndpoints },
   agents: { title: "Agent Workshop", sub: "create, duplicate, import, export agent templates", fn: renderAgents },

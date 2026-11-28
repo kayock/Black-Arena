@@ -19,6 +19,10 @@ for side in purple orange; do
 done
 open_page setup
 agent-browser eval "(() => { const g=id=>document.getElementById(id); const em=g('su-execution-mode'); em.value='fixture'; em.dispatchEvent(new Event('change',{bubbles:true})); const ps=g('su-purple-ep'), os=g('su-orange-ep'); ps.value=[...ps.options].find(function(o){return o.textContent.indexOf('SetupFlow purple')>=0;}).value; os.value=[...os.options].find(function(o){return o.textContent.indexOf('SetupFlow orange')>=0;}).value; ps.dispatchEvent(new Event('change',{bubbles:true})); os.dispatchEvent(new Event('change',{bubbles:true})); g('su-purple-model').value='fixture-purple-7b'; g('su-orange-model').value='fixture-orange-3b'; return 'fixture mode + models'; })()" >/dev/null 2>&1
+agent-browser wait 1500 >/dev/null 2>&1
+for side in purple orange; do
+  if agent-browser eval "Array.from(document.getElementById('su-${side}-model-picker').options).some(o=>o.value==='fixture-${side}-$([ "$side" = purple ] && echo 7b || echo 3b)')" | grep -q true; then ok "$side discovered model appears in picker"; else fail "$side discovered model missing from picker"; fi
+done
 cb=$(click_button "run preflight validation") >/dev/null 2>&1; agent-browser wait 1500 >/dev/null 2>&1
 txt=$(agent-browser eval "document.getElementById('su-preflight').textContent" 2>/dev/null | tr -d '"')
 assert_contains "preflight produces verdict" "$txt" "validated configuration bound"

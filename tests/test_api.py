@@ -71,31 +71,43 @@ class TestAPI(BaseTestCase):
             raise AssertionError(f"{method} {path} -> {e.code}: {payload}")
 
     def make_match(self, title="integration match", scripts=None):
-        # register mock fixture endpoints pointed at the local fixtures
-        _, ep_a = self._ep("alpha endpoint [MOCK FIXTURE]", "openai_compat",
+        # v0.8.5: real endpoints on the fixture HTTP world, DISCOVERED model
+        # ids, and the mandatory preflight+fingerprint path (D12).
+        _, ep_a = self._ep("alpha endpoint", "openai_compat",
                            self.world.openai_url)
-        self.world.script("model-purple", scripts and scripts.get("model-purple") or
+        self.world.script("fixture-alpha", scripts and scripts.get("fixture-alpha") or
                           ['{"verb": "wait", "params": {}}'])
-        self.world.script("model-orange", scripts and scripts.get("model-orange") or
+        self.world.script("fixture-beta", scripts and scripts.get("fixture-beta") or
                           ['{"verb": "wait", "params": {}}'])
         roster = {
             "purple": {"agents": [{
                 "template_id": "agt_brass_guardian", "id": "guard_it",
-                "display_name": "GUARD", "endpoint_id": ep_a, "model": "model-purple",
+                "display_name": "GUARD", "endpoint_id": ep_a, "model": "fixture-alpha",
                 "params": {}}]},
             "orange": {"agents": [{
                 "template_id": "agt_pip_hunter", "id": "hunt_it",
-                "display_name": "HUNT", "endpoint_id": ep_a, "model": "model-orange",
+                "display_name": "HUNT", "endpoint_id": ep_a, "model": "fixture-beta",
                 "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches", {
-            "scenario_id": "sandbox_blank", "title": title, "roster": roster})
+        _, res = self._preflight_create({
+            "scenario_id": "sandbox_blank", "title": title, "roster": roster,
+            "seed": 42, "execution_mode": "live"})
         return res["match"]["id"]
 
-    def _ep(self, name, kind, url):
-        st, res = self.api("POST", "/api/endpoints",
-                           {"name": name, "kind": kind, "base_url": url})
+    def _ep(self, name, kind, url, fixture=None):
+        body = {"name": name, "kind": kind, "base_url": url}
+        if fixture is not None:
+            body["fixture"] = fixture
+        st, res = self.api("POST", "/api/endpoints", body)
         return st, res["endpoint"]["id"]
+
+    def _preflight_create(self, payload):
+        """v0.8.5 (D12): live competitions require a successful preflight of
+        this exact configuration — run it and present the fingerprint."""
+        st, res = self.api("POST", "/api/preflight", payload)
+        self.assertTrue(res.get("ready"), f"preflight not ready: {res}")
+        return self.api("POST", "/api/matches",
+                        {**payload, "preflight_fingerprint": res["fingerprint"]})
 
     # ------------------------------------------------------------ tests
     def test_health_and_meta(self):
@@ -138,7 +150,7 @@ class TestAPI(BaseTestCase):
         for side in res["match"]["roster"].values():
             for a in side["agents"]:
                 models.add(a["model"])
-        self.assertEqual(models, {"model-purple", "model-orange"})
+        self.assertEqual(models, {"fixture-alpha", "fixture-beta"})
         self.api("POST", f"/api/matches/{mid}/start")
         deadline = time.time() + 30
         status = None
@@ -152,13 +164,43 @@ class TestAPI(BaseTestCase):
         _, res = self.api("GET", f"/api/matches/{mid}/events")
         requested = {e["payload"]["model"] for e in res["events"]
                      if e["type"] == "model_request"}
-        self.assertEqual(requested, {"model-purple", "model-orange"})
+        self.assertEqual(requested, {"fixture-alpha", "fixture-beta"})
+
+    def test_competition_after_broken_schema9_upgrade(self):
+        """Reopen a broken v9 database, then complete the real HTTP workflow
+        using two scripted inference fixtures (not live model evidence)."""
+        import sqlite3
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.ctx.db.close()
+        self.db.set_setting("server", {"request_timeout_s": 1800, "turn_delay_ms": 0})
+        self.db.create_match({"id": "historical-match", "title": "Preserve me"})
+        with sqlite3.connect(self.db.path) as conn:
+            conn.execute("DROP TABLE seasons")
+            conn.execute("PRAGMA user_version=9")
+        self.ctx, self.httpd, self.base = self._start_app(self.db.path)
+        self.test_two_agents_different_models_in_one_match()
+        self.assertEqual(self.ctx.db.get_match("historical-match")["title"], "Preserve me")
+        self.assertEqual(self.ctx.db.get_setting("server")["request_timeout_s"], 1800)
+        self.assertEqual(self.ctx.db.list_seasons(), [])
+        completed = [m for m in self.ctx.db.list_matches()
+                     if m["status"] == "completed"]
+        self.assertEqual(len(completed), 1)
+        mid = completed[0]["id"]
+        events = self.ctx.db.get_events(mid)
+        self.assertGreater(len(events), 0)
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.ctx.db.close()
+        self.ctx, self.httpd, self.base = self._start_app(self.db.path)
+        self.assertEqual(self.ctx.db.get_match(mid)["status"], "completed")
+        self.assertEqual(self.ctx.db.get_events(mid), events)
 
     def test_model_responses_become_validated_actions(self):
         """Acceptance #7 (mock-backed): responses are converted into validated actions."""
         scripts = {
-            "model-purple": [json.dumps({"verb": "seal", "params": {"artifact": "sample_intel"}})],
-            "model-orange": [json.dumps({"verb": "move", "params": {"to": "room_a"}})],
+            "fixture-alpha": [json.dumps({"verb": "seal", "params": {"artifact": "sample_intel"}})],
+            "fixture-beta": [json.dumps({"verb": "move", "params": {"to": "room_a"}})],
         }
         mid = self.make_match(scripts=scripts)
         self.api("POST", f"/api/matches/{mid}/start")
@@ -176,8 +218,8 @@ class TestAPI(BaseTestCase):
 
     def test_invalid_model_output_rejected_and_recorded(self):
         scripts = {
-            "model-purple": ["I am feeling chatty today, no JSON here"],
-            "model-orange": [json.dumps({"verb": "shell", "params": {"cmd": "ls"}})],
+            "fixture-alpha": ["I am feeling chatty today, no JSON here"],
+            "fixture-beta": [json.dumps({"verb": "shell", "params": {"cmd": "ls"}})],
         }
         mid = self.make_match(scripts=scripts)
         self.api("POST", f"/api/matches/{mid}/start")
@@ -195,7 +237,9 @@ class TestAPI(BaseTestCase):
         self.assertTrue(intel["state"]["artifacts"])
 
     def test_model_connection_failures_reported_clearly(self):
-        """Acceptance #16."""
+        """Acceptance #16 (v0.8.5): a dead endpoint is REJECTED at preflight
+        with a clear message; in-match connection failures are recorded
+        honestly and never suspend the model 'as a model failure' (D1)."""
         _, dead_ep = self._ep("dead endpoint", "openai_compat",
                               self.world.broken_url)
         roster = {
@@ -204,9 +248,23 @@ class TestAPI(BaseTestCase):
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "h",
                                    "endpoint_id": dead_ep, "model": "m", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches", {"scenario_id": "sandbox_blank",
-                                                   "title": "errors", "roster": roster})
-        mid = res["match"]["id"]
+        # preflight must refuse the dead endpoint clearly
+        st, res = self.api("POST", "/api/preflight", {
+            "scenario_id": "sandbox_blank", "roster": roster,
+            "execution_mode": "live", "seed": 42,
+            "budget": {"actions": 12, "tokens": 40000}})
+        self.assertFalse(res["ready"])
+        detail = "; ".join(c["detail"] for c in res["checks"] if not c["ok"])
+        self.assertIn("unreachable", detail)
+        # creation without preflight must also be refused
+        st, res = self.api("POST", "/api/matches", {"scenario_id": "sandbox_blank",
+                                                    "title": "errors", "roster": roster},
+                           expect_error=True)
+        self.assertIn(st, (400, 409))
+        # in-match failures: a VALIDATED live match whose endpoint dies mid-run
+        mid = self.make_match(title="endpoint dies mid match")
+        self.world.openai.shutdown()      # pull the inference server out
+        self.world.openai.server_close()
         self.api("POST", f"/api/matches/{mid}/start")
         deadline = time.time() + 25
         while time.time() < deadline:
@@ -216,10 +274,13 @@ class TestAPI(BaseTestCase):
             time.sleep(0.05)
         _, res = self.api("GET", f"/api/matches/{mid}/events")
         errors = [e for e in res["events"] if e["type"] == "model_error"]
-        self.assertTrue(errors)
-        self.assertIn("HTTP 500", errors[0]["payload"]["error"])
+        self.assertTrue(errors, "connection failures must be recorded as model_error events")
+        self.assertIn("fault_domain", errors[0]["payload"])
+        self.assertNotEqual("model", errors[0]["payload"]["fault_domain"],
+                            "transport faults must not be reported as model faults (D1)")
         suspends = [e for e in res["events"] if e["type"] == "agent_suspended"]
-        self.assertTrue(suspends)
+        self.assertTrue(suspends, "repeated endpoint failures suspend with an honest reason")
+        self.assertIn("not a model failure", suspends[0]["payload"]["reason"])
 
     def test_pause_resume_terminate_reset(self):
         """Acceptance #15."""

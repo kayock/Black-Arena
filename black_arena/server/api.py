@@ -55,7 +55,15 @@ def dispatch(ctx, method: str, path: str, query: dict, body: dict) -> Tuple[int,
 
 def route(method, head, arity):
     def deco(fn):
-        ROUTES.setdefault((method, head), {})[arity] = fn
+        table = ROUTES.setdefault((method, head), {})
+        # D17 (v0.8.5): duplicate registration must fail loudly instead of
+        # silently overwriting a handler (this exact bug shipped twice before:
+        # GET /api/research arity-1 and GET /api/matches arity-2).
+        if arity in table and table[arity] is not fn:
+            raise RuntimeError(
+                f"duplicate route registration: {method} /api/{head} arity {arity} "
+                f"({table[arity].__name__} already registered; {fn.__name__} attempted)")
+        table[arity] = fn
         return fn
     return deco
 
@@ -138,6 +146,10 @@ def _ep_update(ctx, rest, query, body):
     e["id"] = cur["id"]
     if not e.get("api_key"):
         e["api_key"] = cur.get("api_key", "")
+    if "fixture" not in body:
+        # D5: an update that omits the explicit fixture flag preserves the
+        # stored declaration instead of silently re-deriving it
+        e["fixture"] = cur.get("fixture", 0)
     ctx.db.upsert_endpoint(e)
     return 200, {"endpoint": _clean_ep(ctx.db.get_endpoint(e["id"]))}
 
@@ -188,15 +200,16 @@ def _endpoint_payload(ctx, body):
     if not name:
         raise ApiError(400, "endpoint name required")
     base_url = (body.get("base_url") or "").strip()
-    if kind != "mock" and not base_url:
+    # only dialing kinds need a base URL — mock and human-player slots do not
+    if kind not in ("mock", "human") and not base_url:
         raise ApiError(400, "base_url required")
     return {
         "name": name[:120],
         "kind": kind,
-        # v0.8: explicit fixture declaration — the arena records it and labels
-        # every match using this endpoint as a fixture (never "real")
-        "fixture": 1 if (bool(body.get("fixture")) or "fixture" in name.lower()
-                         or "mock" in name.lower()) else 0,
+        # D5 (v0.8.5): fixture status is EXPLICIT operator metadata (or the
+        # mock adapter kind). Display-name substrings never classify an
+        # endpoint — a genuine server may be named anything.
+        "fixture": 1 if (bool(body.get("fixture")) or kind == "mock") else 0,
         "base_url": base_url[:400],
         "api_key": (body.get("api_key") or "")[:400],
         "params": body.get("params") or {},
@@ -562,65 +575,89 @@ def _match_list(ctx, rest, query, body):
     return 200, {"matches": out}
 
 
-@_or400
-def _match_create(ctx, rest, query, body):
-    # v0.8.3: validate the competition configuration BEFORE resolving the
-    # roster. Execution modes are enforced here (not just in the frontend):
-    # a competition advertised as live can never silently run fixtures, and
-    # fixture participants require an explicitly selected mode.
-    from .integrity import validate_competition_config, competition_fingerprint, \
-        participant_kind, is_fixture_endpoint, EXECUTION_MODES
-    scenario_id = body.get("scenario_id")
-    s = ctx.db.get_scenario(scenario_id or "")
-    if not s:
-        raise ApiError(404, f"scenario '{scenario_id}' not found")
-    raw_roster = body.get("roster") or {}
-
-    # classify participants from the RAW request roster
+def _classify_execution_mode(db, raw_roster, explicit_mode):
+    """D12 (v0.8.5): classify the execution mode from the ACTUAL roster when
+    the request does not carry an explicit mode. A competition must never
+    silently decide what kind it is when the kinds MIX — that demands an
+    explicit mode. All-fixture rosters classify as fixture (honest
+    provenance); all-genuine rosters (live, external participants, remote
+    laboratories) classify as live."""
+    from .integrity import participant_kind, EXECUTION_MODES
     kinds = []
-    for team, side in raw_roster.items():
+    for team, side in (raw_roster or {}).items():
         if not isinstance(side, dict):
             continue
-        for a in (side.get("agents") or []):
-            ep = ctx.db.get_endpoint(a.get("endpoint_id") or "") if a.get("endpoint_id") else None
+        agents = side.get("agents") or []
+        if side.get("roster_id"):
+            r = db.get_roster(side["roster_id"])
+            if r:
+                agents = r["definition"].get("agents") or []
+        for a in agents:
+            ep = db.get_endpoint(a.get("endpoint_id") or "") if a.get("endpoint_id") else None
             kinds.append(participant_kind(a, ep))
+    if explicit_mode:
+        if explicit_mode not in EXECUTION_MODES:
+            raise ApiError(400, f"execution mode must be one of "
+                                f"{', '.join(EXECUTION_MODES)}")
+        return explicit_mode, kinds
+    if kinds and all(k in ("live", "external", "remote") for k in kinds):
+        return "live", kinds
+    if kinds and all(k == "fixture" for k in kinds):
+        return "fixture", kinds
+    if kinds and all(k == "human" for k in kinds):
+        return "human", kinds
+    raise ApiError(400,
+                   "mixed or human participation requires an explicitly selected "
+                   f"execution mode (one of: {', '.join(EXECUTION_MODES)}); "
+                   "a competition must never silently decide what kind it is")
 
-    mode = body.get("execution_mode") or ""
-    val = None
-    deliberate = bool(body.get("execution_mode"))
-    # v0.8.3: a competition must never silently decide what kind it is when the
-    # kinds MIX or a human participates; those demand an explicit mode. An
-    # all-fixture roster is auto-recorded as "fixture" (honest provenance,
-    # legacy API compatibility); an all-live roster defaults to "live".
-    if kinds and ("fixture" in kinds or "human" in kinds) and not deliberate:
-        if "human" in kinds or ("live" in kinds and "fixture" in kinds):
-            raise ApiError(400,
-                           "mixed or human participation requires an explicitly selected "
-                           f"execution mode (one of: {', '.join(EXECUTION_MODES)}); "
-                           "a competition must never silently decide what kind it is")
-        mode = "fixture"
-    if not mode:
-        mode = "live" if kinds and all(k == "live" for k in kinds) else ""
-    if deliberate and kinds:
-        # full validation (live rejects fixtures, blank models rejected, roles
-        # checked against the scenario, budgets and seed sane)
-        val = validate_competition_config(ctx, {**body, "execution_mode": mode})
-        if not val["ready"]:
-            detail = "; ".join(c["detail"] for c in val["checks"] if not c["ok"])[:400]
-            raise ApiError(400, f"competition configuration invalid: {detail}")
-        fp = body.get("preflight_fingerprint")
-        if fp and fp != val["fingerprint"]:
-            raise ApiError(409,
-                           "stale preflight validation: the submitted configuration no "
-                           "longer matches the validated configuration fingerprint — "
-                           "rerun preflight on the current settings")
-        if mode == "live" and not fp:
-            raise ApiError(409,
-                           "live competitions require a successful preflight of this exact "
-                           "configuration (missing preflight fingerprint)")
 
-    roster = raw_roster
-    resolved = _resolve_roster(ctx, s, roster)
+def current_season_id(db) -> str:
+    """M5: active season for NEW competitions (seasons module, import-lazy)."""
+    from .seasons import current_season_id as _cur
+    return _cur(db)
+
+
+def create_validated_competition(db, body, require_operator_fingerprint=True):
+    """D12 (v0.8.5): THE single authoritative competition creation path.
+
+    Every route that creates a competition — Setup, Command Center, Quick
+    Match, rematches, tournaments, experiments and campaigns — goes through
+    this function: full configuration validation (live rejects fixtures,
+    blank models rejected, roles checked, budgets and seed sane) and preflight
+    fingerprint enforcement. Interactive routes additionally require the
+    operator-presented fingerprint; batch research routes get the fingerprint
+    computed from the same validated configuration and stamped into the match
+    record, so no path exists around integrity requirements.
+
+    Returns (match_row, validation). Raises ApiError on any violation."""
+    from .integrity import validate_competition_config
+    scenario_id = body.get("scenario_id")
+    s = db.get_scenario(scenario_id or "")
+    if not s:
+        raise ApiError(404, f"scenario '{scenario_id}' not found")
+
+    mode, kinds = _classify_execution_mode(db, body.get("roster") or {},
+                                           body.get("execution_mode") or "")
+
+    # full validation for EVERY competition — there is no unvalidated path
+    val = validate_competition_config(db, {**body, "execution_mode": mode})
+    if not val["ready"]:
+        detail = "; ".join(c["detail"] for c in val["checks"] if not c["ok"])[:400]
+        raise ApiError(400, f"competition configuration invalid: {detail}")
+    fp = body.get("preflight_fingerprint")
+    if fp and fp != val["fingerprint"]:
+        raise ApiError(409,
+                       "stale preflight validation: the submitted configuration no "
+                       "longer matches the validated configuration fingerprint — "
+                       "rerun preflight on the current settings")
+    if require_operator_fingerprint and mode == "live" and not fp:
+        raise ApiError(409,
+                       "live competitions require a successful preflight of this exact "
+                       "configuration (missing preflight fingerprint)")
+
+    roster = body.get("roster") or {}
+    resolved = _resolve_roster(db, s, roster)
     if not any((side.get("agents") or []) for side in resolved.values()):
         raise ApiError(400, "roster has no agents; compose teams in the Team Builder first")
 
@@ -633,20 +670,17 @@ def _match_create(ctx, rest, query, body):
         seed = int(seed)
     except (TypeError, ValueError):
         raise ApiError(400, f"seed must be an integer, got {seed!r}")
-    eff_doc = dict(doc)
-    eff_doc["seed"] = seed
-    # v0.8.3: persist the execution classification chain — requested config,
-    # validated config (preflight snapshot), and the actual initialized config.
+    # persist the execution classification chain — requested config, validated
+    # config (preflight snapshot), and the actual initialized config.
     cfg = dict(body.get("config") or {})
-    cfg["execution_mode"] = mode or cfg.get("execution_mode") or (
-        "live" if kinds and all(k == "live" for k in kinds) else "unspecified")
-    if body.get("preflight_fingerprint"):
-        cfg["preflight_fingerprint"] = body["preflight_fingerprint"]
-        cfg["validated_config"] = (val or {}).get("config")
-        cfg["requested_config"] = (val or {}).get("config")
+    cfg["execution_mode"] = mode
+    cfg["preflight_fingerprint"] = val["fingerprint"]
+    cfg["validated_config"] = val["config"]
+    cfg["requested_config"] = val["config"]
     cfg["requested_seed"] = seed
+    cfg["scenario_snapshot"] = doc
     cfg["role_reversal"] = bool(body.get("role_reversal")) or bool(cfg.get("role_reversal"))
-    ctx.db.create_match({
+    db.create_match({
         "id": mid,
         "title": (body.get("title") or f"{s['name']} — {now_iso()[:16]}")[:160],
         "scenario_id": scenario_id,
@@ -657,10 +691,24 @@ def _match_create(ctx, rest, query, body):
         "status": "created",
         "roster": resolved,
         "config": cfg,
+        # M5 (v1.0.0): the active season is stamped on the ROW — never inside
+        # the validated config, so preflight fingerprints are unaffected.
+        # An explicit body.season_id wins (tournaments/rematches pass it).
+        "season_id": body.get("season_id") or current_season_id(db),
         "final_state": "", "state_hash": "", "winner": "",
         "created_at": now_iso(), "started_at": "", "finished_at": "",
     })
-    return 200, {"match": ctx.db.get_match(mid)}
+    return db.get_match(mid), val
+
+
+@_or400
+def _match_create(ctx, rest, query, body):
+    # v0.8.3: validate the competition configuration BEFORE resolving the
+    # roster. Execution modes are enforced here (not just in the frontend):
+    # a competition advertised as live can never silently run fixtures, and
+    # fixture participants require an explicitly selected mode.
+    match, _val = create_validated_competition(ctx.db, body)
+    return 200, {"match": match}
 
 
 @route("POST", "matches", 0)
@@ -668,7 +716,181 @@ def _match_create_route(ctx, rest, query, body):
     return _match_create(ctx, rest, query, body)
 
 
-def _resolve_roster(ctx, scenario, roster) -> dict:
+# M2 (v0.8.6): rematch is dispatched through POST /api/matches/{id}/rematch
+# inside `_match_action` (a second arity-2 POST registration would collide —
+# the duplicate-route guard now forbids exactly that).
+@_or400
+def _match_rematch(ctx, rest, query, body):
+    """M2 (v0.8.6): one-click REMATCH of a completed competition.
+
+    The rematch reuses the original match's scenario, roster and competition
+    configuration and runs it through the SAME authoritative creation path.
+    The seed advances deterministically (original seed + 1) so a rematch is a
+    NEW deterministic competition, not a replay. A new seed changes the
+    fingerprint, so the rematch validates afresh — with a live configuration
+    this re-runs reachability and model checks (fast, cached adapter probes)
+    and stamps the new validated fingerprint into the record. The original
+    match and its evidence are never modified."""
+    mid = rest[0]
+    if rest[1] != "rematch":
+        raise ApiError(404, "unknown match action")
+    m = ctx.db.get_match(mid)
+    if not m:
+        raise ApiError(404, "match not found")
+    if m["status"] not in ("completed", "terminated", "failed", "cancelled"):
+        raise ApiError(400, "only finished matches can be rematched "
+                            f"(current status: {m['status']})")
+    roster = m.get("roster") or {}
+    cfg = m.get("config") or {}
+    body_new = {
+        "scenario_id": m["scenario_id"],
+        "title": f"Rematch of {m['title']}"[:160],
+        "seed": (m.get("seed") or 0) + 1,
+        "roster": roster,
+        "execution_mode": cfg.get("execution_mode") or None,
+        "budget": (cfg.get("validated_config") or {}).get("budget") or None,
+        "energy": bool((cfg.get("validated_config") or {}).get("energy")),
+        "role_reversal": bool(cfg.get("role_reversal")),
+        "kind": "rematch",
+        "parent_match_id": mid,
+        "config": {"rematch_of": mid},
+    }
+    match_row, val = create_validated_competition(ctx.db, body_new,
+                                                  require_operator_fingerprint=False)
+    return 200, {"match": match_row,
+                 "note": "validated afresh with the rematch's new seed"}
+
+
+# ------------------------------------------------------- seasons (M5, v1.0.0)
+@route("GET", "seasons", 0)
+def _seasons_list(ctx, rest, query, body):
+    from .seasons import list_seasons, current_season_id
+    return 200, {"seasons": list_seasons(ctx.db),
+                 "current": current_season_id(ctx.db)}
+
+
+@route("POST", "seasons", 0)
+@_or400
+def _seasons_create(ctx, rest, query, body):
+    from .seasons import create_season
+    try:
+        row = create_season(ctx.db, body)
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    return 200, {"season": row}
+
+
+@route("GET", "seasons", 1)
+def _season_get(ctx, rest, query, body):
+    s = ctx.db.get_season(rest[0])
+    if not s:
+        raise ApiError(404, "season not found")
+    from .seasons import _season_match_stats, _season_tournament_stats
+    return 200, {"season": {**s,
+                            "matches": _season_match_stats(ctx.db, s["id"]),
+                            "tournaments": _season_tournament_stats(ctx.db, s["id"])},
+                 "current": current_season_id(ctx.db)}
+
+
+@route("GET", "seasons", 2)
+def _season_standings(ctx, rest, query, body):
+    from .seasons import season_standings, career_filtered_by_season
+    if rest[1] != "standings":
+        raise ApiError(404, f"unknown season resource '{rest[1]}'")
+    try:
+        return 200, {"standings": season_standings(ctx.db, rest[0]),
+                     "careers": career_filtered_by_season(ctx.db, rest[0])}
+    except ValueError as e:
+        raise ApiError(404, str(e))
+
+
+@route("POST", "seasons", 2)
+@_or400
+def _seasons_action(ctx, rest, query, body):
+    from .seasons import close_season
+    sid, action = rest[0], rest[1]
+    if action == "close":
+        try:
+            row = close_season(ctx.db, sid)
+        except ValueError as e:
+            raise ApiError(404, str(e))
+        return 200, {"season": row}
+    raise ApiError(404, f"unknown season action '{action}'")
+
+
+@route("DELETE", "seasons", 1)
+def _seasons_delete(ctx, rest, query, body):
+    # only seasons with no recorded competitions can be deleted — history
+    # is never rewritten
+    sid = rest[0]
+    s = ctx.db.get_season(sid)
+    if not s:
+        raise ApiError(404, "season not found")
+    from .seasons import _season_match_stats, _season_tournament_stats
+    if (_season_match_stats(ctx.db, sid)["total"]
+            or _season_tournament_stats(ctx.db, sid)["total"]):
+        raise ApiError(400, "season has recorded competitions — close it instead of deleting")
+    ctx.db.delete_season(sid)
+    if (ctx.db.get_setting("current_season", "") or "") == sid:
+        ctx.db.set_setting("current_season", "")
+    return 200, {"ok": True}
+
+
+@route("GET", "career", 0)
+def _career(ctx, rest, query, body):
+    """M4 (v0.9.5): Trophy Room payload — career records, verified champions
+    and rule-based achievements, all derived from the Witness record."""
+    from .career import career_payload
+    return 200, career_payload(ctx.db)
+
+
+@route("GET", "connections", 1)
+def _endpoints_status(ctx, rest, query, body):
+    """M2 (v0.8.6): Connection Center status — one concurrent probe per
+    configured endpoint with a SHORT probe timeout (endpoint-level `timeout`
+    params stay untouched; probes use the adapter's own short default so a
+    slow inference endpoint never stalls the dashboard). Results are cached
+    briefly to avoid hammering local servers when the screen polls."""
+    if rest[0] != "status":
+        raise ApiError(404, "unknown connections resource")
+    import threading
+    import time as _t
+    cache_key = "endpoint_status_cache"
+    cache = ctx.db.get_setting(cache_key, {}) or {}
+    now = _t.time()
+    force_refresh = str(query.get("refresh", "")).lower() in ("1", "true", "yes")
+    if not force_refresh and cache.get("at") and now - cache["at"] < 10.0:
+        return 200, {"status": cache.get("status", []), "cached_s": round(now - cache["at"], 1)}
+    eps = ctx.db.list_endpoints()
+    results = [None] * len(eps)
+
+    def probe(i, ep):
+        try:
+            from ..adapters import get_adapter
+            ad = get_adapter(ep["kind"])
+            t0 = _t.time()
+            test = ad.test(ep)
+            results[i] = {"endpoint_id": ep["id"], "name": ep["name"],
+                          "kind": ep["kind"], "fixture": bool(ep.get("fixture")),
+                          **test, "probed_at_ms": round((_t.time() - t0) * 1000)}
+        except Exception as e:
+            results[i] = {"endpoint_id": ep["id"], "name": ep["name"],
+                          "kind": ep["kind"], "fixture": bool(ep.get("fixture")),
+                          "ok": False, "latency_ms": None, "models": 0,
+                          "detail": f"probe error: {e}", "probed_at_ms": 0}
+
+    threads = [threading.Thread(target=probe, args=(i, ep), daemon=True)
+               for i, ep in enumerate(eps)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=12.0)
+    out = [r for r in results if r is not None]
+    ctx.db.set_setting(cache_key, {"at": now, "status": out})
+    return 200, {"status": out}
+
+
+def _resolve_roster(db, scenario, roster) -> dict:
     """Resolve roster references (roster_id / template_id) into concrete agent entries."""
     resolved = {}
     agents_by_team = {}
@@ -679,7 +901,7 @@ def _resolve_roster(ctx, scenario, roster) -> dict:
             continue
         entries = []
         if side.get("roster_id"):
-            r = ctx.db.get_roster(side["roster_id"])
+            r = db.get_roster(side["roster_id"])
             if not r:
                 raise ApiError(404, f"roster '{side['roster_id']}' not found")
             entries = (r["definition"].get("agents") or [])
@@ -689,14 +911,17 @@ def _resolve_roster(ctx, scenario, roster) -> dict:
         for ent in entries:
             tdef = {}
             if ent.get("template_id"):
-                t = ctx.db.get_agent(ent["template_id"])
+                t = db.get_agent(ent["template_id"])
                 if not t:
                     raise ApiError(404, f"agent template '{ent.get('template_id')}' not found")
                 tdef = t["definition"]
             ep_id = ent.get("endpoint_id") or tdef.get("endpoint_id") or ""
-            ep = ctx.db.get_endpoint(ep_id) if ep_id else None
+            ep = db.get_endpoint(ep_id) if ep_id else None
             out_agents.append({
-                "id": ent.get("id") or tdef.get("id") or new_id("agt"),
+                # unique per-agent id: reusing the template id made any two
+                # agents built from the same template collide ("duplicate
+                # agent id") the moment both sides fielded that template
+                "id": ent.get("id") or new_id("agt"),
                 "template_id": ent.get("template_id") or tdef.get("id") or "",
                 "display_name": ent.get("display_name") or tdef.get("display_name") or tdef.get("name") or "agent",
                 "role": ent.get("role") or tdef.get("role") or "wildcard",
@@ -746,7 +971,9 @@ def _match_get(ctx, rest, query, body):
 def _match_delete(ctx, rest, query, body):
     runner = ctx.runner(rest[0])
     if runner:
-        runner.reset()
+        reset = runner.reset()
+        if reset.get("error"):
+            raise ApiError(409, reset["error"])
     ctx.db.delete_match(rest[0])
     with ctx.runner_lock:
         ctx.runners.pop(rest[0], None)
@@ -783,6 +1010,8 @@ def _match_control(ctx, rest, query, body, action):
     with ctx.runner_lock:
         runner = ctx.runners.get(mid)
         if action == "start":
+            if ctx.shutting_down.is_set():
+                raise ApiError(503, "application shutting down")
             if runner is None:
                 cfg = dict(ctx.db.get_setting("server", {}) or {})
                 mcfg = dict(m.get("config") or {})
@@ -834,6 +1063,8 @@ def _match_action(ctx, rest, query, body):
     mid, action = rest[0], rest[1]
     if action in ("start", "pause", "resume", "terminate", "reset"):
         return _match_control(ctx, [mid], query, body, action)
+    if action == "rematch":
+        return _match_rematch(ctx, [mid, action], query, body)
     if action == "score":
         runner = ctx.runner(mid)
         if runner and runner.state:
@@ -847,7 +1078,8 @@ def _match_action(ctx, rest, query, body):
                   for e in ctx.db.get_events(mid)]
         import json as _json
         st = _json.loads(m.get("final_state") or "{}")
-        s = ctx.db.get_scenario(m["scenario_id"])
+        snapshot = (m.get("config") or {}).get("scenario_snapshot")
+        s = {"definition": snapshot} if snapshot is not None else ctx.db.get_scenario(m["scenario_id"])
         from ..engine.modes import MODES
         con = dict(MODES.get(m["mode"]).default_constitution) if m["mode"] in MODES else {}
         if s:
@@ -903,6 +1135,14 @@ def _match_get2(ctx, rest, query, body):
         return 200, _human_pending(ctx, mid)
     if what == "package":
         return 200, _match_package(ctx, mid, query.get("pairing_id"))
+    if what == "provenance":
+        # v0.8.5 (D17): the provenance view is dispatched by the SAME
+        # GET /api/matches/<id>/<resource> handler instead of a second
+        # registration that silently overwrote this table entry.
+        prov = _match_classification(ctx, mid)
+        if not prov:
+            raise ApiError(404, "match not found")
+        return 200, prov
     raise ApiError(404, f"unknown match resource '{what}'")
 
 
@@ -916,7 +1156,8 @@ def _score_from_log(ctx, mid):
     events = [{"type": e["type"], "actor": e["actor"], "turn": e["turn"], "payload": e["payload"]}
               for e in ctx.db.get_events(mid)]
     st = _load_final_state(ctx.db, mid) or {}
-    s = ctx.db.get_scenario(m["scenario_id"])
+    snapshot = (m.get("config") or {}).get("scenario_snapshot")
+    s = {"definition": snapshot} if snapshot is not None else ctx.db.get_scenario(m["scenario_id"])
     con = dict(MODES.get(m["mode"]).default_constitution) if m["mode"] in MODES else {}
     if s:
         con.update((s["definition"].get("constitution") or {}))
@@ -988,95 +1229,127 @@ def _lessons_delete(ctx, rest, query, body):
 
 @route("GET", "tournaments", 0)
 def _tour_list(ctx, rest, query, body):
-    return 200, {"tournaments": ctx.db.list_tournaments()}
+    # v0.8.5 (D9): supported formats are declared with their implementation
+    # status — a format without bracket generation is labeled honestly.
+    from .tournament import SUPPORTED_FORMATS
+    return 200, {"tournaments": ctx.db.list_tournaments(),
+                 "supported_formats": SUPPORTED_FORMATS,
+                 "participant_classes": ["native_agent", "native_swarm",
+                                         "external_platform", "external_mesh",
+                                         "remote_laboratory", "human"]}
 
 
 @route("POST", "tournaments", 0)
 def _tour_create(ctx, rest, query, body):
+    from .tournament import generate_rounds, SUPPORTED_FORMAT_IDS
+    fmt = body.get("format") or "round_robin"
+    if fmt not in SUPPORTED_FORMAT_IDS:
+        raise ApiError(400, f"unknown or unimplemented tournament format '{fmt}' — "
+                            f"implemented formats: {', '.join(SUPPORTED_FORMAT_IDS)}")
+    competitors = [c for c in (body.get("competitors") or [])
+                   if isinstance(c, str) and c.strip()]
+    if not competitors and body.get("pairs"):
+        # legacy shape: explicit pairs become the bracket directly
+        tid = new_id("tour")
+        ctx.db.upsert_tournament({"id": tid, "name": body.get("name", "Tournament"),
+                                  "scenario_id": body.get("scenario_id", ""),
+                                  "config": {"format": fmt,
+                                             "seed": (body.get("config") or {}).get("seed", 1847),
+                                             **(body.get("config") or {})},
+                                  "status": "created"})
+        for i, pair in enumerate(body.get("pairs") or []):
+            ctx.db.add_tournament_round({"id": new_id("trnd"), "tournament_id": tid,
+                                         "round_no": i + 1, "seq": i,
+                                         "side_a": pair.get("a", ""),
+                                         "side_b": pair.get("b", ""),
+                                         "status": "pending"})
+        return 200, {"tournament": ctx.db.get_tournament(tid)}
+    if len(competitors) < 2:
+        raise ApiError(400, "at least 2 competitors (roster ids) are required — "
+                            "create rosters in the Team Builder first")
+    if not body.get("scenario_id"):
+        raise ApiError(400, "scenario_id is required")
+    cfg = dict(body.get("config") or {})
+    cfg.setdefault("seed", 1847)
+    cfg["format"] = fmt
+    try:
+        specs = generate_rounds(fmt, competitors, cfg["seed"],
+                                cfg.get("repeats", 3))
+    except ValueError as e:
+        raise ApiError(400, str(e))
     tid = new_id("tour")
     ctx.db.upsert_tournament({"id": tid, "name": body.get("name", "Tournament"),
-                              "scenario_id": body.get("scenario_id", ""),
-                              "config": body.get("config") or {}, "status": "created"})
-    for i, pair in enumerate(body.get("pairs") or []):
+                              "scenario_id": body["scenario_id"],
+                              "config": cfg, "status": "created",
+                              "season_id": (body.get("season_id")
+                                            or current_season_id(ctx.db))})
+    for sp in specs:
+        # the generated spec (seed, phase, role_reversal flag) travels inside
+        # the result column until the round plays — the schema has no extra
+        # columns and the spec must survive restarts for resumable runs
         ctx.db.add_tournament_round({"id": new_id("trnd"), "tournament_id": tid,
-                                     "round_no": i + 1, "side_a": pair.get("a", ""),
-                                     "side_b": pair.get("b", ""), "status": "pending"})
-    return 200, {"tournament": ctx.db.get_tournament(tid)}
+                                     "round_no": sp["round_no"], "seq": sp["seq"],
+                                     "side_a": sp["side_a"], "side_b": sp["side_b"],
+                                     "result": {"spec": sp},
+                                     "status": "pending"})
+    return 200, {"tournament": ctx.db.get_tournament(tid),
+                 "rounds_generated": len(specs)}
 
 
 @route("GET", "tournaments", 1)
 def _tour_get(ctx, rest, query, body):
+    from .tournament import standings as tournament_standings
     t = ctx.db.get_tournament(rest[0])
     if not t:
         raise ApiError(404, "tournament not found")
-    return 200, {"tournament": t, "rounds": ctx.db.list_tournament_rounds(rest[0])}
+    rounds = ctx.db.list_tournament_rounds(rest[0])
+    # expose the bracket phase (and per-round seed) at the top level — the
+    # generated spec rides in the round's result column; the UI and tests
+    # read it from here, not from inside result JSON
+    for r in rounds:
+        spec = (r.get("result") or {}).get("spec") or {}
+        r["phase"] = spec.get("phase", "")
+        r["seed"] = spec.get("seed")
+    return 200, {"tournament": t, "rounds": rounds,
+                 "standings": tournament_standings(ctx, rest[0])}
+
+
+# v0.8.5 (D8/D9): the former `_run_single_match` (blocking wait inside the
+# HTTP request, unvalidated match creation) and `_tournament_standings`
+# (score-comparison winners) were replaced by server/tournament.py — shared
+# validation, background progression, authoritative winners.
 
 
 @route("POST", "tournaments", 2)
 def _tour_run(ctx, rest, query, body):
+    """Start or resume tournament progression (v0.8.5, D8).
+
+    ASYNCHRONOUS: the endpoint returns immediately; matches run one at a time
+    in a background worker. Round state is visible via GET /api/tournaments/{id}
+    and live-updated through the event stream. A tournament left unfinished by
+    a restart is resumed from its completed rounds."""
+    from .tournament import TournamentProgressor
     if rest[1] != "run":
         raise ApiError(404, "unknown tournament action")
     t = ctx.db.get_tournament(rest[0])
     if not t:
         raise ApiError(404, "tournament not found")
+    with ctx.tournament_lock:
+        if ctx.shutting_down.is_set():
+            raise ApiError(503, "application shutting down")
+        prog = ctx.tournament_workers.get(rest[0])
+        if prog is None or not (prog.thread and prog.thread.is_alive()):
+            prog = TournamentProgressor(ctx, rest[0])
+            ctx.tournament_workers[rest[0]] = prog
+        res = prog.start()
     rounds = ctx.db.list_tournament_rounds(rest[0])
-    results = []
-    from ..engine.modes import MODES
-    for rnd in rounds:
-        if rnd["status"] == "done":
-            results.append({"round": rnd["round_no"], "match_id": rnd["match_id"], "skipped": True})
-            continue
-        result = _run_single_match(ctx, t, rnd)
-        ctx.db.update_tournament_round(rnd["id"], {"status": "done", "match_id": result.get("match_id", ""),
-                                                   "result": result})
-        results.append(result)
-    ctx.db.upsert_tournament({"id": t["id"], "name": t["name"], "scenario_id": t["scenario_id"],
-                              "config": t["config"], "status": "done"})
-    standings = _tournament_standings(ctx, rest[0])
-    return 200, {"results": results, "standings": standings}
+    pending = sum(1 for r in rounds if r["status"] in ("pending", "running"))
+    return 200, {"ok": True, "worker": res["status"], "rounds_total": len(rounds),
+                 "rounds_pending": pending,
+                 "note": "progression runs in the background — poll the "
+                         "tournament rounds or watch the event stream"}
 
 
-def _run_single_match(ctx, tournament, rnd) -> dict:
-    mid = new_id("match")
-    a_id, b_id = rnd["side_a"], rnd["side_b"]
-    ra, rb = ctx.db.get_roster(a_id), ctx.db.get_roster(b_id)
-    if not ra or not rb:
-        return {"error": f"roster missing: {a_id if not ra else b_id}"}
-    ctx.db.create_match({
-        "id": mid, "title": f"{tournament['name']} R{rnd['round_no']}: {ra['name']} vs {rb['name']}",
-        "scenario_id": tournament["scenario_id"], "mode": "", "seed": (tournament["config"] or {}).get("seed", 1847),
-        "kind": "tournament", "parent_match_id": tournament["id"], "status": "created",
-        "roster": {}, "config": {}, "final_state": "", "state_hash": "", "winner": "",
-        "created_at": now_iso(), "started_at": "", "finished_at": "",
-    })
-    # resolve like a normal match creation
-    roster = {"purple": {"roster_id": a_id}, "orange": {"roster_id": b_id}}
-    s = ctx.db.get_scenario(tournament["scenario_id"])
-    if not s:
-        return {"error": "tournament scenario missing"}
-    resolved = _resolve_roster(ctx, s, roster)
-    seed = (tournament["config"] or {}).get("seed", s["definition"].get("seed", 1847))
-    ctx.db.update_match(mid, {"roster": resolved, "mode": s["definition"].get("mode", ""),
-                              "seed": int(seed)})
-    runner = MatchRunner(mid, ctx.db, broadcast=ctx.hub.broadcast, turn_delay_ms=0)
-    ctx.runners[mid] = runner
-    res = runner.start()
-    if res.get("error"):
-        return {"error": res["error"], "match_id": mid}
-    runner.wait_finished(timeout=600)
-    m = ctx.db.get_match(mid)
-    scores = ctx.db.get_scores(mid)
-    teams = {sc["subject"]: sc["weighted"] for sc in scores if sc["kind"] == "team"}
-    totals = {}
-    for sc in scores:
-        if sc["kind"] == "team":
-            totals[sc["subject"]] = _team_total(sc)
-    winner_side = None
-    for sc in scores:
-        if sc["kind"] == "team":
-            pass
-    return {"match_id": mid, "status": m["status"], "winner": m.get("winner", ""),
-            "totals": totals, "teams": teams}
 
 
 def _team_total(sc_row) -> float:
@@ -1084,44 +1357,17 @@ def _team_total(sc_row) -> float:
     return round(sum(v for v in w.values() if isinstance(v, (int, float))), 2)
 
 
-def _tournament_standings(ctx, tid) -> list:
-    rounds = ctx.db.list_tournament_rounds(tid)
-    table: dict = {}
-    for rnd in rounds:
-        res = rnd.get("result") or {}
-        totals = res.get("totals") or {}
-        a, b = rnd["side_a"], rnd["side_b"]
-        for side in (a, b):
-            table.setdefault(side, {"played": 0, "wins": 0, "draws": 0, "points": 0.0})
-        if not totals:
-            continue
-        table[a]["played"] += 1
-        table[b]["played"] += 1
-        ta, tb = totals.get(a, 0), totals.get(b, 0)
-        table[a]["points"] += ta
-        table[b]["points"] += tb
-        w = (res.get("winner") or "")
-        if not w:
-            table[a]["draws"] += 1
-            table[b]["draws"] += 1
-        else:
-            # winner is a team id; map back to roster side by score comparison
-            if ta > tb:
-                table[a]["wins"] += 1
-            elif tb > ta:
-                table[b]["wins"] += 1
-            else:
-                table[a]["draws"] += 1
-                table[b]["draws"] += 1
-    return sorted(([{"roster": k, **v} for k, v in table.items()]),
-                  key=lambda r: (-r["wins"], -r["points"]))
 
 
 @route("DELETE", "tournaments", 1)
 def _tour_delete(ctx, rest, query, body):
-    ctx.db._delete("tournaments", rest[0])
-    for r in ctx.db.list_tournament_rounds(rest[0]):
-        ctx.db.execute("DELETE FROM tournament_rounds WHERE id=?", (r["id"],))
+    with ctx.tournament_lock:
+        worker = ctx.tournament_workers.get(rest[0])
+        if worker and worker.thread and worker.thread.is_alive():
+            raise ApiError(409, "cannot delete an active tournament")
+        ctx.db._delete("tournaments", rest[0])
+        for r in ctx.db.list_tournament_rounds(rest[0]):
+            ctx.db.execute("DELETE FROM tournament_rounds WHERE id=?", (r["id"],))
     return 200, {"ok": True}
 
 
@@ -1135,59 +1381,140 @@ def _research(ctx, rest, query, body):
     architectures report was overwriting this handler, so ``/api/research/summary``
     and ``/api/research/export`` returned 404. All research arity-1 resources are
     dispatched here.
-    """
+
+    v0.8.5 (D6/D7): summaries are derived from the recorded evidence without
+    altering it. FIXTURE competitions never appear as genuine LIVE results —
+    they are aggregated in a separate, visibly labeled section. Aggregation
+    keys on the stable model identifier (never the endpoint display name), a
+    model counts ONE match once per competition regardless of how many agent
+    slots it fills, and exact identifiers are never merged: variants and
+    quantizations stay separate, with an endpoint breakdown for review."""
     what = rest[0]
     if what == "summary":
+        from .integrity import is_fixture_endpoint
+        from .career import model_teams, model_outcome
+        include_fixtures = str(query.get("include_fixtures", "")).lower() in ("1", "true", "yes")
         matches = ctx.db.list_matches()
         rows = []
+        # D7: aggregation keyed on the model identifier; per-match dedup so
+        # two agent slots of the same model in one match count once
+        agg: dict = {}
+        fixture_agg: dict = {}
+
+        def _match_cfg(m):
+            cfg = m.get("config") or {}
+            if isinstance(cfg, str):
+                try:
+                    cfg = json.loads(cfg or "{}")
+                except Exception:
+                    cfg = {}
+            return cfg if isinstance(cfg, dict) else {}
+
         for m in matches:
+            cfg = _match_cfg(m)
             scores = ctx.db.get_scores(m["id"])
             agent_scores = {s["subject"]: _team_total(s) for s in scores if s["kind"] == "agent"}
             team_scores = {s["subject"]: _team_total(s) for s in scores if s["kind"] == "team"}
             models = []
+            endpoint_by_id = {}
             for team, side in (m.get("roster") or {}).items():
                 for a in (side.get("agents") or []):
+                    if a.get("endpoint_id") and a["endpoint_id"] not in endpoint_by_id:
+                        endpoint_by_id[a["endpoint_id"]] = ctx.db.get_endpoint(a["endpoint_id"])
                     if a.get("model_label"):
                         models.append(a["model_label"])
+
+            # D6: a match is fixture when its recorded classification says so,
+            # or (legacy matches without a recorded mode) when EVERY endpoint
+            # it used is a fixture. Original Witness evidence is untouched.
+            mode = cfg.get("execution_mode") or ""
+            eps = [endpoint_by_id[a["endpoint_id"]] for team, side in (m.get("roster") or {}).items()
+                   for a in (side.get("agents") or []) if a.get("endpoint_id")]
+            is_fixture = (mode == "fixture"
+                          or (not mode and bool(eps) and all(is_fixture_endpoint(e) for e in eps)))
+            classification = "fixture" if is_fixture else (mode or "unspecified")
+
             rows.append({"match_id": m["id"], "title": m["title"], "mode": m["mode"],
                          "seed": m["seed"], "kind": m.get("kind", "live"),
                          "status": m["status"], "winner": m.get("winner", ""),
                          "team_totals": team_scores, "agent_totals": agent_scores,
-                         "models": models, "created_at": m["created_at"]})
-        # aggregate per model label
-        agg2: dict = {}
-        for m in matches:
-            scores = ctx.db.get_scores(m["id"])
-            agent_scores = {s["subject"]: _team_total(s) for s in scores if s["kind"] == "agent"}
+                         "models": models, "created_at": m["created_at"],
+                         "execution_mode": mode or "unspecified",
+                         "classification": classification})
+
+            bucket = fixture_agg if is_fixture else agg
+            model_sides = model_teams(m)
+            winner_team = m.get("winner") or ""
+            completed = m["status"] == "completed"
+            seen_in_match: set = set()
             for team, side in (m.get("roster") or {}).items():
                 for a in (side.get("agents") or []):
-                    lbl = a.get("model_label") or "unknown"
-                    g = agg2.setdefault(lbl, {"matches": 0, "sum": 0.0, "wins": 0})
-                    g["matches"] += 1
+                    model_id = (a.get("model") or "").strip()
+                    ep = endpoint_by_id.get(a.get("endpoint_id") or "")
+                    if not model_id:
+                        # fixture slots without a bound model are labeled
+                        # honestly instead of lumped into a fake model
+                        model_id = f"(fixture · {ep.get('kind') if ep else 'no endpoint'})"
+                    key = (model_id, team)          # teams stay separate
+                    if key in seen_in_match:
+                        continue
+                    seen_in_match.add(key)
+                    g = bucket.setdefault(model_id, {
+                        "model": model_id, "matches": set(), "wins": 0, "losses": 0,
+                        "draws": 0, "self_play": 0, "sum": 0.0, "sum_scores": 0, "endpoints": set()})
+                    if m["id"] not in g["matches"]:
+                        g["matches"].add(m["id"])
+                        if completed:
+                            g[model_outcome(model_sides.get(model_id, {team}), winner_team)] += 1
+                    g["endpoints"].add((ep or {}).get("name") or "(no endpoint)")
                     g["sum"] += agent_scores.get(a.get("id"), 0.0)
-                    if m.get("winner") and m.get("winner") == team:
-                        g["wins"] += 1
-        by_model = [{"model": k, "matches": v["matches"],
-                     "avg_agent_total": round(v["sum"] / max(1, v["matches"]), 2),
-                     "wins": v["wins"]} for k, v in agg2.items()]
-        by_model.sort(key=lambda x: -x["avg_agent_total"])
-        return 200, {"matches": rows, "by_model": by_model}
+                    g["sum_scores"] += 1
+
+        def _rows(bucket):
+            out = []
+            for g in bucket.values():
+                n = len(g["matches"])
+                out.append({
+                    "model": g["model"], "matches": n,
+                    "wins": g["wins"], "losses": g["losses"], "draws": g["draws"], "self_play": g["self_play"],
+                    "win_rate": round(g["wins"] / (n - g["self_play"]), 3) if n > g["self_play"] else None,
+                    "avg_agent_total": round(g["sum"] / max(1, g["sum_scores"]), 2),
+                    "endpoints": sorted(g["endpoints"]),
+                })
+            out.sort(key=lambda x: (-x["matches"], -(x["win_rate"] or 0)))
+            return out
+
+        return 200, {"matches": rows,
+                     "by_model": _rows(agg),
+                     "by_model_note": "aggregated by stable model identifier; exact "
+                                      "identifiers (variants/quantizations) are never merged; "
+                                      "a model counts one match once per competition",
+                     "fixture_by_model": _rows(fixture_agg),
+                     "fixture_note": "FIXTURE competitions only — never part of genuine "
+                                     "LIVE results or rankings (D6)"}
     if what == "export":
         import csv
         import io
         out = io.StringIO()
         w = csv.writer(out)
         w.writerow(["match_id", "title", "mode", "seed", "kind", "status", "winner",
-                    "team", "total"])
+                    "classification", "team", "total"])
         for m in ctx.db.list_matches():
+            cfg = m.get("config") or {}
+            if isinstance(cfg, str):
+                try:
+                    cfg = json.loads(cfg or "{}")
+                except Exception:
+                    cfg = {}
+            mode = (cfg or {}).get("execution_mode") or "unspecified"
             scores = ctx.db.get_scores(m["id"])
             if not scores:
                 w.writerow([m["id"], m["title"], m["mode"], m["seed"], m.get("kind", "live"),
-                            m["status"], m.get("winner", ""), "", ""])
+                            m["status"], m.get("winner", ""), mode, "", ""])
             for s in scores:
                 if s["kind"] == "team":
                     w.writerow([m["id"], m["title"], m["mode"], m["seed"], m.get("kind", "live"),
-                                m["status"], m.get("winner", ""), s["subject"], _team_total(s)])
+                                m["status"], m.get("winner", ""), mode, s["subject"], _team_total(s)])
         return 200, {"csv": out.getvalue()}
     if what == "architectures":
         return _research_architectures_payload(ctx)
@@ -1201,6 +1528,8 @@ def _settings_get(ctx, rest, query, body):
     return 200, {"settings": {
         "server": ctx.db.get_setting("server", {}) or {},
         "ui": ctx.db.get_setting("ui", {}) or {},
+        "quick_match": ctx.db.get_setting("quick_match", {}) or {},
+        "current_season": ctx.db.get_setting("current_season", "") or "",
     }}
 
 
@@ -1210,9 +1539,19 @@ def _settings_put(ctx, rest, query, body):
         ctx.db.set_setting("server", body["server"])
     if "ui" in body:
         ctx.db.set_setting("ui", body["ui"])
+    if "quick_match" in body:
+        ctx.db.set_setting("quick_match", body["quick_match"])
+    if "current_season" in body:
+        # M5: an explicitly selected active season (must exist; '' clears)
+        sid = body["current_season"]
+        if sid and not ctx.db.get_season(sid):
+            raise ApiError(404, f"season '{sid}' not found")
+        ctx.db.set_setting("current_season", sid)
     return 200, {"settings": {
         "server": ctx.db.get_setting("server", {}) or {},
         "ui": ctx.db.get_setting("ui", {}) or {},
+        "quick_match": ctx.db.get_setting("quick_match", {}) or {},
+        "current_season": ctx.db.get_setting("current_season", "") or "",
     }}
 
 
@@ -2397,16 +2736,9 @@ def _research_architectures_payload(ctx):
                                 "kept separate from observed evidence"}
 
 
-@route("GET", "tournaments", 0)
-def _tournaments_get_v07(ctx, rest, query, body):
-    rows = ctx.db.list_tournaments()
-    return 200, {"tournaments": rows,
-                 "supported_kinds": ["round_robin", "elimination",
-                                     "repeated_seeded", "role_reversal",
-                                     "energy_budgeted", "architecture"],
-                 "participant_classes": ["native_agent", "native_swarm",
-                                         "external_platform", "external_mesh",
-                                         "remote_laboratory", "human"]}
+# v0.8.5 (D17): the former duplicate `GET /api/tournaments` registration
+# (`_tournaments_get_v07`) was silently overwriting `_tour_list`. The v0.7
+# capability metadata now rides on the single list handler below.
 
 
 # =================================================================== v0.8: inference provenance + preflight
@@ -2513,15 +2845,9 @@ def _turn_limit(row):
         return None
 
 
-@route("GET", "matches", 2)
-def _match_provenance_v08(ctx, rest, query, body):
-    mid, what = rest[0], rest[1]
-    if what == "provenance":
-        prov = _match_classification(ctx, mid)
-        if not prov:
-            raise ApiError(404, "match not found")
-        return 200, prov
-    return _match_get2(ctx, rest, query, body)
+# v0.8.5 (D17): the former duplicate `GET /api/matches/<id>/provenance`
+# registration (`_match_provenance_v08`) is handled inside `_match_get2` —
+# duplicate route registrations used to silently overwrite handlers.
 
 
 @route("POST", "preflight", 0)
@@ -2576,7 +2902,19 @@ def _preflight(ctx, rest, query, body):
                              "a fixture badge and are excluded from real-inference rankings"}
 
     # v0.8.3 full-configuration validation
-    val = validate_competition_config(ctx, body)
+    # v1.0.0 consistency fix: preflight must classify the execution mode the
+    # SAME way creation does when the request omits it — otherwise an
+    # operator (or batch route) preflights a config that creation would
+    # accept, and the fingerprints never line up.
+    if not body.get("execution_mode"):
+        try:
+            from .integrity import EXECUTION_MODES
+            mode, _kinds = _classify_execution_mode(ctx.db, body.get("roster") or "", "")
+            if mode in EXECUTION_MODES:
+                body = {**body, "execution_mode": mode}
+        except ApiError:
+            pass  # the mode check below reports the honest failure
+    val = validate_competition_config(ctx.db, body)
     note = ("LIVE AI COMPETITION — every participant must be a real inference "
             "endpoint with an explicit model identifier"
             if body.get("execution_mode") == "live" else

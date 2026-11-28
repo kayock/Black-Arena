@@ -81,20 +81,44 @@ class AppHarness(BaseTestCase):
                            "kind": "openai_compat", "base_url": self.world.openai_url,
                            "fixture": True})
         epid = res["endpoint"]["id"]
+        human_epid = epid
+        if human:
+            # v1.0.0 contract: every referenced endpoint must exist — register
+            # the human player slot honestly instead of an invented id
+            _, hres = self.api(base, "POST", "/api/endpoints",
+                               {"name": "Human player slot", "kind": "human",
+                                "base_url": "", "fixture": True})
+            human_epid = hres["endpoint"]["id"]
         self.world.script("mp", scripts.get("mp", ['{"verb": "wait", "params": {}}']))
         self.world.script("mo", scripts.get("mo", ['{"verb": "wait", "params": {}}']))
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "g1",
-                                   "endpoint_id": "ep_human_slot" if human else epid,
+                                   "endpoint_id": human_epid if human else epid,
                                    "endpoint_kind": "human" if human else "openai_compat",
                                    "model": "human-player" if human else "mp",
                                    "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "h1",
                                    "endpoint_id": epid, "model": "mo", "params": {}}]},
         }
+        # v1.0.0 contract: pass the SAME explicit payload to preflight and
+        # creation — preflight classifies the mode (mixed/human rosters
+        # demand an explicit mode) and the stamp binds it
+        payload = {"scenario_id": "sandbox_blank", "title": title,
+                   "roster": roster, "seed": 99}
+        if human:
+            # a human playing alongside AI is deliberately MIXED participation —
+            # the configuration says so explicitly (never silently decided)
+            payload["execution_mode"] = "mixed"
+        _, pf = self.api(base, "POST", "/api/preflight", payload)
+        assert pf["ready"], f"preflight failed: {pf['checks']}"
+        # classification is provenance ("mixed_competition"…); the MODE lives
+        # in the validated config and must be stated explicitly for
+        # mixed/human rosters
+        payload["execution_mode"] = pf["config"]["execution_mode"]
+        _, pf2 = self.api(base, "POST", "/api/preflight", payload)
         _, res = self.api(base, "POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": 99})
+                          {**payload,
+                           "preflight_fingerprint": pf2["fingerprint"]})
         return res["match"]["id"]
 
     def wait_status(self, base, mid, statuses, timeout=40):
@@ -141,9 +165,13 @@ class TestFailureInjection(AppHarness):
         self.assertTrue(intel["state"]["artifacts"], "board intact after hostile input")
 
     def test_broken_endpoint_does_not_hang_the_match(self):
+        # v1.0.0 contract: an endpoint that is ALREADY broken cannot pass the
+        # mandatory creation-time validation — runtime failure tolerance is
+        # verified by breaking the endpoint AFTER the match started.
+        self.world.script("m", ['{"verb": "wait", "params": {}}'])
         _, res = self.api(self.base, "POST", "/api/endpoints",
-                          {"name": "BROKEN", "kind": "openai_compat",
-                           "base_url": self.world.broken_url})
+                          {"name": "RUNTIME BROKEN", "kind": "openai_compat",
+                           "base_url": self.world.openai_url})
         epid = res["endpoint"]["id"]
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "g1",
@@ -151,11 +179,16 @@ class TestFailureInjection(AppHarness):
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "h1",
                                    "endpoint_id": epid, "model": "m", "params": {}}]},
         }
+        _, pf = self.api(self.base, "POST", "/api/preflight",
+                         {"scenario_id": "sandbox_blank", "title": "broken",
+                          "roster": roster, "seed": 99})
         _, res = self.api(self.base, "POST", "/api/matches",
                           {"scenario_id": "sandbox_blank", "title": "broken",
-                           "roster": roster, "seed": 99})
+                           "roster": roster, "seed": 99,
+                           "preflight_fingerprint": pf["fingerprint"]})
         mid = res["match"]["id"]
         self.api(self.base, "POST", f"/api/matches/{mid}/start")
+        self.world.break_openai()
         match = self.wait_status(self.base, mid, ("completed", "terminated"), timeout=45)
         _, res = self.api(self.base, "GET", f"/api/matches/{mid}/events")
         self.assertTrue([e for e in res["events"] if e["type"] == "model_error"])
@@ -163,9 +196,12 @@ class TestFailureInjection(AppHarness):
         self.assertTrue(suspensions, "repeated failures must suspend agents, not spin forever")
 
     def test_slow_endpoint_wall_clock_timeout(self):
+        # v1.0.0 contract: healthy at creation, degraded at runtime — the
+        # wall-clock timeout still bounds every inference honestly
+        self.world.script("m", ['{"verb": "wait", "params": {}}'])
         _, res = self.api(self.base, "POST", "/api/endpoints",
-                          {"name": "SLOW", "kind": "openai_compat",
-                           "base_url": self.world.slow_url})
+                          {"name": "RUNTIME SLOW", "kind": "openai_compat",
+                           "base_url": self.world.openai_url})
         epid = res["endpoint"]["id"]
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "g1",
@@ -173,13 +209,19 @@ class TestFailureInjection(AppHarness):
             "orange": {"agents": [{"template_id": "agt_brass_guardian", "id": "h1",
                                    "endpoint_id": epid, "model": "m", "params": {}}]},
         }
+        _, pf = self.api(self.base, "POST", "/api/preflight",
+                         {"scenario_id": "sandbox_blank", "title": "slow",
+                          "roster": roster, "seed": 99,
+                          "config": {"request_timeout_s": 2}})
         _, res = self.api(self.base, "POST", "/api/matches",
                           {"scenario_id": "sandbox_blank", "title": "slow",
                            "roster": roster, "seed": 99,
-                           "config": {"request_timeout_s": 2}})
+                           "config": {"request_timeout_s": 2},
+                           "preflight_fingerprint": pf["fingerprint"]})
         mid = res["match"]["id"]
         t0 = time.time()
         self.api(self.base, "POST", f"/api/matches/{mid}/start")
+        self.world.slow_openai(6)
         match = self.wait_status(self.base, mid, ("completed", "terminated"), timeout=60)
         wall = time.time() - t0
         self.assertLess(wall, 45, "slow endpoints must hit the wall-clock timeout, not block turns")
@@ -198,9 +240,22 @@ class TestRecoveryAndCancellation(AppHarness):
         mid = self.make_match(self.base, scripts, title="recovery")
         self.api(self.base, "POST", f"/api/matches/{mid}/start")
         time.sleep(1.5)
-        # simulate a crash: kill the server process (in-process) and restart on the SAME db
+        # simulate a crash: stop the server and restart on the SAME db.
+        # Production parity: the SIGTERM teardown drains every match runner
+        # BEFORE the database closes, and a hard crash (kill -9) leaves no
+        # live threads at all. The old in-process simulation skipped the
+        # drain — the zombie runner kept writing and raced the resumed
+        # runner on duplicate witness seqs (IntegrityError), a state no
+        # real restart can produce.
         self.httpd.shutdown()
         self.httpd.server_close()
+        with self.ctx.runner_lock:
+            _runners = list(self.ctx.runners.values())
+        for _r in _runners:
+            try:
+                _r.shutdown_drain(timeout=5.0)
+            except Exception:
+                pass
         self.ctx.db.close()
         ctx2, httpd2, base2 = self.start_app()
         try:
@@ -236,10 +291,15 @@ class TestRecoveryAndCancellation(AppHarness):
             "orange": {"agents": [{"template_id": "agt_brass_guardian", "id": "h1",
                                    "endpoint_id": epid, "model": "m", "params": {}}]},
         }
+        _, pf = self.api(self.base, "POST", "/api/preflight",
+                         {"scenario_id": "sandbox_blank", "title": "cancel",
+                          "roster": roster, "seed": 99,
+                          "config": {"request_timeout_s": 30}})
         _, res = self.api(self.base, "POST", "/api/matches",
                           {"scenario_id": "sandbox_blank", "title": "cancel",
                            "roster": roster, "seed": 99,
-                           "config": {"request_timeout_s": 30}})
+                           "config": {"request_timeout_s": 30},
+                           "preflight_fingerprint": pf["fingerprint"]})
         mid = res["match"]["id"]
         self.api(self.base, "POST", f"/api/matches/{mid}/start")
         time.sleep(1.0)   # inference now in flight against the 3s slow fixture

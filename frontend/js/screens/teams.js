@@ -46,8 +46,8 @@ export async function renderTeams(container) {
 
 function rosterModal(existing, agents, endpoints) {
   const d = existing?.definition || { agents: [] };
-  const nameIn = el("input", { value: existing?.name || "" });
-  const teamSel = el("select", {},
+  const nameIn = el("input", { id: "roster-name", value: existing?.name || "" });
+  const teamSel = el("select", { id: "roster-team" },
     ["purple", "orange", ""].map((t) => el("option", { value: t, selected: (existing?.team || "") === t },
       t || "unassigned")));
   const rowsWrap = el("div", {});
@@ -59,7 +59,13 @@ function rosterModal(existing, agents, endpoints) {
     const epSel = el("select", {},
       el("option", { value: "" }, "— endpoint —"),
       endpoints.map((e) => el("option", { value: e.id, selected: entry.endpoint_id === e.id, dataset: { kind: e.kind } }, `${e.name} [${e.kind}]`)));
-    const modelSel = el("select", {}, el("option", { value: "" }, "— model —"));
+    // D10 (v0.8.5): searchable model picker with MANUAL ENTRY. Discovery can
+    // fail (offline endpoint, slow server); an uneditable <select> would lock
+    // the operator out. The datalist suggests discovered ids; any exact
+    // identifier can be typed freely.
+    const modelList = el("datalist", { id: `dl_models_${Math.random().toString(36).slice(2, 8)}` });
+    const modelSel = el("input", { list: modelList.id, value: entry.model || "",
+                                   placeholder: "— discover or type exactly —" });
     const displayName = el("input", { value: entry.display_name || "", placeholder: "override callsign" });
     const mock = el("span", {});
     const refreshMock = () => {
@@ -68,20 +74,17 @@ function rosterModal(existing, agents, endpoints) {
       if (ep) { const c = mockChip(ep.kind, modelSel.value); if (c) mock.append(c); }
     };
     const loadModels = async () => {
-      modelSel.innerHTML = "";
-      modelSel.append(el("option", { value: "" }, "— discover or type —"));
+      modelList.innerHTML = "";
       if (!epSel.value) return;
-      const ep = endpoints.find((e) => e.id === epSel.value);
       try {
         const { models } = await api.get(`/api/endpoints/${epSel.value}/models`);
-        for (const m of models) modelSel.append(el("option", { value: m.id, selected: entry.model === m.id }, m.id));
-        if (entry.model && ![...modelSel.options].some((o) => o.value === entry.model)) {
-          modelSel.append(el("option", { value: entry.model, selected: true }, entry.model));
+        for (const m of models) modelList.append(el("option", { value: m.id }));
+        // the stored id always remains selectable even if discovery omits it
+        if (modelSel.value && ![...modelList.children].some((o) => o.value === modelSel.value)) {
+          modelList.append(el("option", { value: modelSel.value }));
         }
       } catch (e) {
-        toast(`model discovery failed: ${e.message} — you can type a model name instead`, "warn");
-        modelSel.append(el("option", { value: entry.model || "" }, entry.model || "(type manually — discovery failed)"));
-        modelSel.insertAdjacentHTML("beforeend", "");
+        toast(`model discovery failed: ${e.message} — type the exact model id instead`, "warn");
       }
       refreshMock();
     };
@@ -93,7 +96,7 @@ function rosterModal(existing, agents, endpoints) {
       el("label", { class: "field" }, "agent template", agentSel),
       el("label", { class: "field" }, "display callsign", displayName),
       el("label", { class: "field" }, "endpoint", epSel),
-      el("label", { class: "field" }, "model", modelSel),
+      el("label", { class: "field" }, "model (search or type exactly)", modelSel, modelList),
       el("div", { style: { display: "flex", alignItems: "center", gap: "8px" } }, mock,
         el("button", { class: "btn small danger", onclick: () => row.remove() }, "remove")));
     row._collect = () => ({

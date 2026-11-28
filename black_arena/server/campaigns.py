@@ -88,18 +88,21 @@ class CampaignRunner:
                 bonus = int(resources.get(team, 0))
                 if bonus:
                     budget["actions"] = int(budget.get("actions", 40)) + bonus
-        match_id = new_id("match")
-        self.db.create_match({
-            "id": match_id,
-            "title": f"[campaign:{c['name']}] round {round_no}/{defn.get('rounds')}",
-            "scenario_id": defn["scenario_id"],
-            "mode": scenario["definition"].get("mode", ""),
-            "seed": seed, "kind": "campaign", "parent_match_id": campaign_id,
-            "status": "created", "roster": roster, "config": {"campaign_id": campaign_id,
-                                                              "round": round_no},
-            "final_state": "", "state_hash": "", "winner": "",
-            "created_at": now_iso(), "started_at": "", "finished_at": "",
-        })
+        match_id = None
+        # D12 (v0.8.5): campaigns go through the SAME authoritative validation
+        # path as every competition — no alternate route around validation.
+        from .api import create_validated_competition
+        try:
+            match_row, _val = create_validated_competition(self.db, {
+                "scenario_id": defn["scenario_id"], "seed": seed,
+                "roster": roster,
+                "title": f"[campaign:{c['name']}] round {round_no}/{defn.get('rounds')}",
+                "kind": "campaign", "parent_match_id": campaign_id,
+                "config": {"campaign_id": campaign_id, "round": round_no},
+            }, require_operator_fingerprint=False)
+            match_id = match_row["id"]
+        except Exception as e:
+            return {"error": str(getattr(e, "message", e))[:300]}
         runner = MatchRunner(match_id, self.db, broadcast=self.broadcast,
                              turn_delay_ms=int(defn.get("turn_delay_ms", 0)),
                              prompt_max_chars=self.prompt_max_chars)

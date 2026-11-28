@@ -111,10 +111,15 @@ class TestDistributedCompetition(AppHarness):
         }
         cfg = {"fed_invitation_id": inv["id"]}
         cfg.update(extra_config or {})
+        # v1.0.0 contract: host-vs-guest is a genuine LIVE competition
+        # (remote laboratory participant) — mandatory preflight stamp
+        payload = {"scenario_id": "sandbox_blank",
+                   "title": "distributed — host vs guest lab",
+                   "roster": roster, "seed": 1847, "config": cfg}
+        _, pf = self.api(self.base, "POST", "/api/preflight", payload)
+        assert pf["ready"], f"preflight failed: {pf['checks']}"
         _, res = self.api(self.base, "POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank",
-                           "title": "distributed — host vs guest lab",
-                           "roster": roster, "seed": 1847, "config": cfg})
+                          {**payload, "preflight_fingerprint": pf["fingerprint"]})
         mid = res["match"]["id"]
         # inform the guest which match id its invitation maps to (match-scoped auth)
         guest = self.api(self.base_b, "GET", "/api/fed/invitations")[1]["invitations"][0]

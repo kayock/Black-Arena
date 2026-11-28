@@ -83,9 +83,11 @@ def main():
                                      "participant_id": pid, "participant_timeout_s": 15}]},
               "orange": {"agents": ([{"template_id": "agt_pip_hunter", "id": "ref_1",
                                       "endpoint_id": mock_ep}] if mock_ep else [])}}
+    # v0.8.5 (D12): an external participant + mock fixture is a MIXED
+    # competition and must declare it explicitly.
     m = api(a.arena, "/api/matches", "POST",
             {"scenario_id": sid, "title": "conformance run", "roster": roster,
-             "seed": 123, "config": {}})["match"]["id"]
+             "seed": 123, "config": {}, "execution_mode": "mixed"})["match"]["id"]
     api(a.arena, f"/api/matches/{m}/start", "POST", {})
     deadline = time.time() + 90
     status = "running"

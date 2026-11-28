@@ -111,7 +111,8 @@ class TestLiveIntelligence(AppHarness):
             _, res = self.api(self.base, "POST", "/api/matches",
                               {"scenario_id": "sandbox_blank",
                                "title": "genuine adapter path (fixture inference)",
-                               "roster": roster, "seed": 11, "config": {}})
+                               "roster": roster, "seed": 11, "config": {},
+                               "execution_mode": "mixed"})
             mid = res["match"]["id"]
             self.api(self.base, "POST", f"/api/matches/{mid}/start")
             self.wait_status(self.base, mid, ("completed", "terminated"), timeout=120)
@@ -150,7 +151,8 @@ class TestLiveIntelligence(AppHarness):
             _, res = self.api(self.base, "POST", "/api/matches",
                               {"scenario_id": "sandbox_blank",
                                "title": "inference failure honesty",
-                               "roster": roster, "seed": 21, "config": {}})
+                               "roster": roster, "seed": 21, "config": {},
+                               "execution_mode": "mixed"})
             mid = res["match"]["id"]
             self.api(self.base, "POST", f"/api/matches/{mid}/start")
             self.wait_status(self.base, mid, ("completed", "terminated"), timeout=120)

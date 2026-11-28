@@ -40,6 +40,23 @@ from ..util.jsonutil import now_iso, canonical_hash, truncate
 
 MAX_CONSECUTIVE_ERRORS = 3
 
+# D1 (v0.8.5): fault-domain classification. AdapterError kinds describe the
+# transport, adapter layer, configuration or scheduling — NOT the competitor.
+# A model that answers unusably is rejected through the action parser
+# (action_rejected), never through the model-error path. Adapter faults are
+# counted separately (endpoint_failures) and suspend with an honest reason;
+# they never increment a model's consecutive-error counter. Adapters that one
+# day report a genuine model-level failure may add that kind here.
+MODEL_FAULT_KINDS: set = set()
+# per-request generation-limit parameter per adapter kind (D15): constrains
+# ONE generation to the remaining competition budget without touching the
+# endpoint's stored inference parameters.
+_GENERATION_LIMIT_PARAM = {
+    "openai_compat": "max_tokens", "vllm": "max_tokens", "lmstudio": "max_tokens",
+    "lemonade": "max_tokens", "ollama": "num_predict", "llamacpp": "n_predict",
+}
+MAX_ENDPOINT_FAILURES = 6
+
 
 def classify_execution(bindings: dict, db) -> dict:
     """v0.8 execution-classification: WHAT actually ran, recorded with the
@@ -141,6 +158,13 @@ class MatchRunner:
         self.templates: dict = {}
         self.memories: dict = {}
         self.rotation: list = []
+        # D1 (v0.8.5): endpoint/adapter fault counter per agent — deliberately
+        # conductor-side so AgentState.to_dict (and therefore recorded state
+        # hashes and replay integrity) is unchanged.
+        self._endpoint_failures: dict = {}
+        # D20 (v0.8.5): bounded inference-worker lifecycle registry.
+        self._workers: list = []
+        self._workers_lock = threading.Lock()
 
     # ------------------------------------------------------------- lifecycle
     def start(self) -> dict:
@@ -152,7 +176,8 @@ class MatchRunner:
                 return {"error": "match not found"}
             if match["status"] in ("running", "paused"):
                 return {"error": f"match is {match['status']}"}
-            scenario = self.db.get_scenario(match["scenario_id"])
+            snapshot = (match.get("config") or {}).get("scenario_snapshot")
+            scenario = {"definition": snapshot} if snapshot is not None else self.db.get_scenario(match["scenario_id"])
             if not scenario:
                 return {"error": f"scenario '{match['scenario_id']}' missing"}
 
@@ -218,6 +243,12 @@ class MatchRunner:
                             or any(_agent_drift(va, aa)
                                    for va, aa in zip(v_agents, a_agents)):
                         drift.append(team)
+                from .integrity import endpoint_config_hash
+                for team, entries in (validated.get("roster") or {}).items():
+                    for va, aa in zip(entries, actual.get(team) or []):
+                        if va.get("endpoint_hash") and va["endpoint_hash"] != endpoint_config_hash(self.db.get_endpoint(aa.get("endpoint_id") or "")):
+                            if team not in drift:
+                                drift.append(team)
                 if drift or validated.get("scenario_id") != self.effective_doc["id"] \
                         or validated.get("seed") not in (None, int(match["seed"])) \
                         or bool(validated.get("role_reversal")) \
@@ -373,6 +404,22 @@ class MatchRunner:
             self._pause.clear()
             return {"ok": True}
 
+    def shutdown_drain(self, timeout: float = 5.0) -> dict:
+        """D19 (v0.8.5): graceful-shutdown drain for one runner.
+
+        Stops accepting new turns, lets the run loop persist recoverable state
+        (the loop records the interrupted/resumed state on its normal exit
+        path), then drains inference workers within `timeout`. The database is
+        NOT closed here — the caller closes it only after all writers finish."""
+        self._stop.set()
+        self._pause.clear()
+        self._terminate.set()
+        if self._thread and self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+        drained = self.drain_workers(timeout=timeout)
+        return {"match_id": self.match_id, "thread_stopped":
+                not (self._thread and self._thread.is_alive()), **drained}
+
     def reset(self) -> dict:
         """Stop the run, wipe events/scores, and restore the deterministic initial state."""
         with self._lock:
@@ -383,14 +430,18 @@ class MatchRunner:
                 self._stop.set()
                 self._pause.clear()
                 self._thread.join(timeout=10)
+                if self._thread.is_alive():
+                    return {"error": "runner is still stopping; retry reset after it drains"}
             self.db.execute("DELETE FROM events WHERE match_id=?", (self.match_id,))
             self.db.execute("DELETE FROM scores WHERE match_id=?", (self.match_id,))
-            scenario = self.db.get_scenario(match["scenario_id"])
+            snapshot = (match.get("config") or {}).get("scenario_snapshot")
+            scenario = {"definition": snapshot} if snapshot is not None else self.db.get_scenario(match["scenario_id"])
             if scenario:
                 _defn = scenario["definition"]
                 if ((match.get("config") or {}).get("role_reversal")):
                     _defn = apply_role_reversal(_defn)
                 eff = resolve_effective_scenario(_defn, match["roster"])
+                eff["seed"] = int(match["seed"])
                 st = build_initial_state(eff, self.match_id)
                 self.db.update_match(self.match_id, {
                     "status": "created", "started_at": "", "finished_at": "",
@@ -412,6 +463,14 @@ class MatchRunner:
             fed_settings = self.db.get_setting("federation", {}) or {}
             self._fed_lab_id = fed_settings.get("lab_id") or "lab_local"
             self._loop()
+            # D19 (v0.8.5): a graceful drain (shutdown_drain) stops the loop
+            # mid-match — persist the recoverable state honestly so the next
+            # launch can resume from the Witness checkpoint. Whatever flag
+            # stopped the loop, a match still recorded as running/paused after
+            # the thread exited is by definition interrupted, never "running".
+            m = self.db.get_match(self.match_id)
+            if m and m["status"] in ("running", "paused"):
+                self.db.update_match(self.match_id, {"status": "interrupted"})
         except Exception as exc:  # never leave a zombie match
             import traceback as _tb
             _tb.print_exc()
@@ -497,6 +556,60 @@ class MatchRunner:
         while self._pause.is_set() and not self._stop.is_set():
             time.sleep(0.1)
 
+    # ------------------------------------------------------------- D1/D15 helpers
+    def _register_endpoint_failure(self, agent_id: str, turn: int, kind: str,
+                                   detail: str) -> bool:
+        """D1 (v0.8.5): count an endpoint/adapter/config fault for one agent.
+
+        These faults never count as model failures. Returns True when the turn
+        must abort (the agent reached the bounded non-model failure limit and
+        was suspended with an honest reason)."""
+        n = self._endpoint_failures.get(agent_id, 0) + 1
+        self._endpoint_failures[agent_id] = n
+        agent = self.state.agents.get(agent_id) if self.state else None
+        if n >= MAX_ENDPOINT_FAILURES and agent is not None and agent.status == "active":
+            agent.status = "suspended"
+            self.recorder.emit(E.E_AGENT_SUSPENDED, agent_id, turn, {
+                "reason": f"endpoint repeatedly unusable after {n} non-model "
+                          f"failures (last: {kind}) — adapter/transport fault, "
+                          "not a model failure"})
+            return True
+        if agent is not None:
+            agent.consecutive_errors = 0
+        return False
+
+    def _generation_limit_params(self, binding: dict, remaining_tokens) -> dict:
+        """D15 (v0.8.5): per-request generation limit.
+
+        Constrains THIS generation to the remaining competition budget and the
+        configured per-request limit, whichever is smaller. Applied per request
+        only — the endpoint's stored inference parameters are never modified.
+        Engines that ignore the limit are accounted for honestly after the
+        response (see the model_response budget payload)."""
+        if not remaining_tokens or remaining_tokens <= 0:
+            return {}
+        kind = binding.get("endpoint_kind") or ""
+        key = _GENERATION_LIMIT_PARAM.get(kind)
+        if kind == "llamacpp" and not (binding.get("params") or {}).get("native_completion"):
+            key = "max_tokens"
+        if not key:
+            return {}
+        limit = int(remaining_tokens)
+        cfg = (binding.get("params") or {}).get(key)
+        if cfg is None and kind == "llamacpp":
+            cfg = (binding.get("params") or {}).get("n_predict" if key == "max_tokens" else "max_tokens")
+        if isinstance(cfg, (int, float)) and cfg > 0:
+            limit = min(limit, int(cfg))
+        return {key: limit}
+
+    @staticmethod
+    def _estimate_prompt_tokens(messages, binding):
+        if binding.get("endpoint_kind") in ("mock", "human"):
+            return 0
+        # No universal tokenizer is available. Conservative byte estimate plus
+        # message framing; explicitly an estimate, not measured usage.
+        return sum(len(str(m.get("content", "")).encode("utf-8")) + 8 for m in messages) + 8
+
     # ------------------------------------------------------------- per-agent step
     def _step_agent(self, agent_id: str, turn: int):
         agent = self.state.agents[agent_id]
@@ -530,12 +643,39 @@ class MatchRunner:
         self.recorder.emit(E.E_PROMPT_BUILT, agent_id, turn,
                            {"chars": len(prompt_blob), "prompt_hash": canonical_hash(prompt_blob)})
 
+        # D15 (v0.8.5): enforce the remaining generation budget BEFORE asking
+        # for another inference response. Explicit operator budgets are never
+        # reduced; only the moment of enforcement moved earlier.
+        remaining_tokens = None
+        if agent.token_budget:
+            remaining_tokens = max(0, int(agent.token_budget) - int(agent.tokens_used))
+            if remaining_tokens <= 0:
+                agent.status = "suspended"
+                self.recorder.emit(E.E_AGENT_SUSPENDED, agent_id, turn,
+                                   {"reason": f"token budget exhausted before inference "
+                                              f"({agent.tokens_used} >= {agent.token_budget})"})
+                return
+        ep_for_budget = self.db.get_endpoint(binding.get("endpoint_id") or "") or {}
+        budget_binding = {**binding, "params": {**(ep_for_budget.get("params") or {}),
+                                               **(binding.get("params") or {})}}
+        reserve = self._estimate_prompt_tokens(messages, binding)
+        if remaining_tokens is not None and remaining_tokens <= reserve:
+            agent.status = "suspended"
+            self.recorder.emit(E.E_AGENT_SUSPENDED, agent_id, turn,
+                {"reason": "remaining token budget cannot cover estimated prompt", "prompt_tokens_estimated": reserve})
+            return
+        gen_limit = self._generation_limit_params(budget_binding,
+            None if remaining_tokens is None else remaining_tokens - reserve)
+
         self.recorder.emit(E.E_MODEL_REQUEST, agent_id, turn, {
             "endpoint_id": binding.get("endpoint_id"),
             "endpoint_kind": binding.get("endpoint_kind"),
             "model": binding.get("model"),
             "params": {k: v for k, v in (binding.get("params") or {}).items()
                        if k != "script"},
+            "budget_generation_limit": gen_limit or None,
+            "budget_tokens_remaining_estimate": remaining_tokens,
+            "prompt_tokens_reserved_estimate": reserve,
             "messages": messages,
             "note": "request recorded by the Witness",
         })
@@ -566,48 +706,90 @@ class MatchRunner:
             if endpoint is None:
                 self.recorder.emit(E.E_MODEL_ERROR, agent_id, turn, {
                     "kind": "config", "error": f"endpoint '{binding.get('endpoint_id')}' not configured",
-                    "endpoint_id": binding.get("endpoint_id"), "model": binding.get("model")})
-                agent.consecutive_errors += 1
-                if agent.consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
-                    agent.status = "suspended"
-                    self.recorder.emit(E.E_AGENT_SUSPENDED, agent_id, turn, {
-                        "reason": f"{MAX_CONSECUTIVE_ERRORS} consecutive model errors"})
+                    "endpoint_id": binding.get("endpoint_id"), "model": binding.get("model"),
+                    "fault_domain": "configuration"})
+                # D1: a missing endpoint is an operator/configuration problem,
+                # never a model failure — bounded by honest endpoint-failure
+                # accounting, not the model-error suspension path.
+                if self._register_endpoint_failure(agent_id, turn, "config",
+                                                   f"endpoint '{binding.get('endpoint_id')}' not configured"):
+                    return
                 return
             try:
                 adapter = get_adapter(endpoint["kind"])
             except AdapterError as e:
                 self.recorder.emit(E.E_MODEL_ERROR, agent_id, turn,
-                                   {"kind": e.kind, "error": str(e)})
-                agent.consecutive_errors += 1
+                                   {"kind": e.kind, "error": str(e),
+                                    "fault_domain": "configuration"})
+                if self._register_endpoint_failure(agent_id, turn, e.kind, str(e)):
+                    return
                 return
 
         status, result, latency_ms, queue_wait_ms = self._invoke_model(
             agent_id=agent_id, endpoint=endpoint, adapter=adapter,
-            binding=binding, messages=messages, turn=turn)
+            binding=binding, messages=messages, turn=turn, gen_params=gen_limit)
         if status == "cancelled":
             return
         if status == "error":
             e = result
+            kind = getattr(e, "kind", "error")
+            fault_domain = "model" if kind in MODEL_FAULT_KINDS else \
+                ("scheduling" if kind == "scheduler_backpressure" else
+                 "endpoint/adapter/transport")
             self.recorder.emit(E.E_MODEL_ERROR, agent_id, turn, {
-                "kind": getattr(e, "kind", "error"), "status": getattr(e, "status", None),
+                "kind": kind, "status": getattr(e, "status", None),
                 "error": str(e),
                 "endpoint_id": binding.get("endpoint_id"),
-                "model": binding.get("model")})
-            agent.consecutive_errors += 1
-            if agent.consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
-                agent.status = "suspended"
-                self.recorder.emit(E.E_AGENT_SUSPENDED, agent_id, turn, {
-                    "reason": f"{MAX_CONSECUTIVE_ERRORS} consecutive model errors"})
+                "model": binding.get("model"),
+                "fault_domain": fault_domain})
+            if fault_domain == "model":
+                agent.consecutive_errors += 1
+                if agent.consecutive_errors >= MAX_CONSECUTIVE_ERRORS:
+                    agent.status = "suspended"
+                    self.recorder.emit(E.E_AGENT_SUSPENDED, agent_id, turn, {
+                        "reason": f"{MAX_CONSECUTIVE_ERRORS} consecutive model errors"})
+            else:
+                # D1: adapter/transport/scheduling defects are not model
+                # failures — they reset the model-error counter and are bounded
+                # by their own honest endpoint-failure accounting instead.
+                agent.consecutive_errors = 0
+                self._register_endpoint_failure(agent_id, turn, kind, str(e))
             return
 
         agent.consecutive_errors = 0
         usage = result.get("usage") or {}
-        agent.tokens_used += int(usage.get("total_tokens", 0) or 0)
+        u_total = int(usage.get("total_tokens", 0) or 0)
+        # D15 (v0.8.5): honest usage accounting. Usage reported by the engine
+        # is exact; when an engine omits usage the consumption is UNVERIFIED —
+        # never presented as a measurement. Overshoot beyond the applied
+        # generation limit is recorded as an event, never silently hidden.
+        usage_verified = bool(usage) and u_total > 0
+        accounted = u_total if usage_verified else (reserve + (next(iter(gen_limit.values())) if gen_limit else 0))
+        agent.tokens_used += accounted
         self._energy_span_close(agent_id)
+        budget_payload = {
+            "tokens_used_total": agent.tokens_used,
+            "token_budget": agent.token_budget,
+            "usage_verified": usage_verified,
+            "accounted_tokens": accounted,
+            "accounting_basis": "provider_reported" if usage_verified else "estimated_budget_reservation",
+            "generation_limit_applied": gen_limit or None,
+        }
+        if gen_limit and usage_verified:
+            gkey = next(iter(gen_limit))
+            completion = usage.get("completion_tokens")
+            if isinstance(completion, int) and completion > int(gen_limit[gkey]):
+                budget_payload["overshoot"] = {
+                    "limit": int(gen_limit[gkey]), "reported_tokens": completion,
+                    "note": "engine ignored or under-reported the generation limit"}
+                self.recorder.emit(E.E_WORLD_EVENT, "system", turn,
+                                   {"kind": "budget_overshoot", "data": {
+                                       "agent_id": agent_id, **budget_payload["overshoot"]}})
         self.recorder.emit(E.E_MODEL_RESPONSE, agent_id, turn, {
             "text": truncate(result.get("text", ""), 4000),
             "reasoning_present": bool(result.get("reasoning")),
             "usage": usage,
+            "budget": budget_payload,
             "latency_ms": latency_ms,
             "queue_wait_ms": queue_wait_ms,
             "finish_reason": result.get("finish_reason"),
@@ -741,13 +923,18 @@ class MatchRunner:
         del ag.action_history[:-60]
 
     def _invoke_model(self, agent_id: str, endpoint, adapter, binding: dict,
-                      messages: list, turn: int):
+                      messages: list, turn: int, gen_params: Optional[dict] = None):
         """Run one inference with cancellation support.
 
         The call runs in a worker thread; the conductor polls the stop/terminate
         flags while waiting. On cancellation the future is abandoned (its daemon
         thread dies with its own socket timeout) and the turn is aborted — the
-        world never moves for an action that was never completed."""
+        world never moves for an action that was never completed.
+
+        D15 (v0.8.5): `gen_params` carries the per-request generation limit
+        (remaining competition budget) layered over the configured parameters
+        for THIS request only. D20: every executor is registered so shutdown
+        can drain or abandon workers in a bounded way."""
         if binding.get("endpoint_kind") == "human":
             status, result, latency = self._human_turn(binding, messages, turn,
                                                        agent_id=agent_id)
@@ -762,17 +949,40 @@ class MatchRunner:
             ticket = self.scheduler.acquire(
                 binding.get("endpoint_id") or "?",
                 binding.get("model") or "", team=team,
-                priority=bool(binding.get("priority")))
+                priority=bool(binding.get("priority")),
+                cancelled=lambda: self._stop.is_set() or self._terminate.is_set())
         except SchedulerFull as e:
+            if self._stop.is_set() or self._terminate.is_set():
+                return ("cancelled", None, None, 0)
             return ("error", AdapterError(f"scheduler: {e}",
                                           kind="scheduler_backpressure"), None, 0)
+        request_params = dict(binding.get("params") or {})
+        if gen_params:
+            request_params.update(gen_params)
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inference")
+        with self._workers_lock:
+            self._workers.append(executor)
         t0 = time.monotonic()
         queue_wait_ms = round(ticket["wait_s"] * 1000, 1)
-        fut = executor.submit(adapter.complete, endpoint, binding.get("model") or "",
-                              messages, binding.get("params") or {},
-                              timeout=self.request_timeout)
-        poll_deadline = t0 + self.request_timeout + 5.0
+        try:
+            fut = executor.submit(adapter.complete, endpoint, binding.get("model") or "",
+                                  messages, request_params,
+                                  timeout=self.request_timeout)
+        except Exception:
+            executor.shutdown(wait=False, cancel_futures=True)
+            with self._workers_lock:
+                if executor in self._workers:
+                    self._workers.remove(executor)
+            self.scheduler.release(ticket)
+            raise
+        def release_when_done(_future):
+            with self._workers_lock:
+                if executor in self._workers:
+                    self._workers.remove(executor)
+            self.scheduler.release(ticket)
+        fut.add_done_callback(release_when_done)
+        effective_timeout = request_params.get("timeout") or (endpoint.get("params") or {}).get("timeout") or self.request_timeout
+        poll_deadline = t0 + float(effective_timeout) + 5.0
         try:
             while True:
                 if self._stop.is_set() or self._terminate.is_set():
@@ -794,7 +1004,27 @@ class MatchRunner:
                                 queue_wait_ms)
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
-            self.scheduler.release(ticket)
+
+    def drain_workers(self, timeout: float = 5.0) -> dict:
+        """D19/D20 (v0.8.5): bounded worker drain for graceful shutdown.
+
+        Shuts down all live inference executors, cancelling futures that have
+        not started and waiting up to `timeout` for running ones to finish
+        (they are already bounded by the configured request timeout). Returns
+        an honest accounting — a running inference that cannot be interrupted
+        is reported, not hidden."""
+        with self._workers_lock:
+            workers, self._workers = list(self._workers), []
+        abandoned = 0
+        for ex in workers:
+            ex.shutdown(wait=False, cancel_futures=True)
+        deadline = time.monotonic() + timeout
+        for t in threading.enumerate():
+            if t.name and t.name.startswith("inference") and t is not threading.current_thread():
+                t.join(max(0.0, deadline - time.monotonic()))
+                if t.is_alive():
+                    abandoned += 1
+        return {"workers_shutdown": len(workers), "abandoned_threads": abandoned}
 
     def _lesson_key(self, agent_id: str, binding: dict) -> str:
         """Swarm shared synthetic memory: when the team's swarm config enables
@@ -1191,9 +1421,21 @@ class MatchRunner:
                          for m in retry_messages],
             "note": "corrective retry after parse failure",
         })
+        # D15 (v0.8.5): the retry is a fresh generation — apply the remaining
+        # budget limit to it as well.
+        _agent = self.state.agents.get(agent_id)
+        _gen_limit = {}
+        reserve = self._estimate_prompt_tokens(retry_messages, binding)
+        if _agent is not None and _agent.token_budget:
+            _remaining = max(0, int(_agent.token_budget) - int(_agent.tokens_used))
+            if _remaining <= reserve:
+                return
+            effective = {**binding, "params": {**((endpoint or {}).get("params") or {}), **(binding.get("params") or {})}}
+            _gen_limit = self._generation_limit_params(effective, _remaining - reserve)
         status, result, latency_ms, _qw = self._invoke_model(
             agent_id=agent_id, endpoint=endpoint, adapter=adapter,
-            binding=binding, messages=retry_messages, turn=turn)
+            binding=binding, messages=retry_messages, turn=turn,
+            gen_params=_gen_limit)
         if status == "cancelled":
             return
         if status == "error":
@@ -1202,14 +1444,24 @@ class MatchRunner:
                 "retry": True})
             return
         usage = result.get("usage") or {}
+        agent = self.state.agents[agent_id]
+        total = int(usage.get("total_tokens", 0) or 0)
+        verified = total > 0
+        accounted = total if verified else reserve + (next(iter(_gen_limit.values())) if _gen_limit else 0)
+        agent.tokens_used += accounted
+        budget = {"usage_verified": verified, "accounted_tokens": accounted,
+                  "tokens_used_total": agent.tokens_used, "token_budget": agent.token_budget,
+                  "accounting_basis": "provider_reported" if verified else "estimated_budget_reservation",
+                  "generation_limit_applied": _gen_limit or None}
+        if _gen_limit and verified and int(usage.get("completion_tokens") or 0) > next(iter(_gen_limit.values())):
+            budget["overshoot"] = {"limit": next(iter(_gen_limit.values())),
+                                   "reported_tokens": usage["completion_tokens"]}
         self.recorder.emit(E.E_MODEL_RESPONSE, agent_id, turn, {
             "text": truncate(result.get("text", ""), 4000),
             "reasoning_present": bool(result.get("reasoning")),
-            "usage": usage, "latency_ms": latency_ms,
+            "usage": usage, "budget": budget, "latency_ms": latency_ms,
             "finish_reason": result.get("finish_reason"),
             "model": result.get("model") or binding.get("model")})
-        agent = self.state.agents[agent_id]
-        agent.tokens_used += int(usage.get("total_tokens", 0) or 0)
         proto_cfg = (binding or {}).get("protocol") or "auto"
         parsed, err2, detected = parse_with_protocol(result.get("text", ""), proto_cfg)
         self._emit_protocol_parse(agent_id, turn, proto_cfg, detected,

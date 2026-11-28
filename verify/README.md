@@ -1,3 +1,7 @@
+# Verification evidence
+
+The original logs and browser screenshots below are historical evidence from earlier releases, not tests of v1.0.1. The independent repair checks are recorded in `repair-targeted-1.0.1.log`, `repair-js-1.0.1.log` and `../REPAIR_REPORT.md`.
+
 # v0.8.4 Verification Directory — FINAL extracted-package runs
 
 Every log below is from the FINAL package (extracted to a clean directory,

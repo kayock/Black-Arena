@@ -24,7 +24,10 @@ function optionList(items, mapFn) {
 }
 
 function isFixture(e) {
-  return (e.kind === "mock") || e.fixture || /mock|fixture/i.test(e.name || "");
+  // D5 (v0.8.5): fixture status is explicit metadata or the mock adapter kind
+  // — display-name substrings never classify an endpoint (a genuine server
+  // named "Mockingbird Workstation" is a genuine server).
+  return (e.kind === "mock") || !!e.fixture;
 }
 
 export async function renderSetup(container) {
@@ -150,9 +153,9 @@ export async function renderSetup(container) {
   purpleEp.value = defPurpleEp;
   orangeEp.value = defOrangeEp;
   const purpleModel = el("input", { id: "su-purple-model", placeholder: "purple model identifier",
-                                    class: "input", list: "su-purple-models" });
+                                    class: "input" });
   const orangeModel = el("input", { id: "su-orange-model", placeholder: "orange model identifier",
-                                    class: "input", list: "su-orange-models" });
+                                    class: "input" });
   purpleModel.value = saved.purple_model || "";
   orangeModel.value = saved.orange_model || "";
   const purpleRole = el("select", { id: "su-purple-role", class: "input" }, roleOptions());
@@ -214,23 +217,55 @@ export async function renderSetup(container) {
              fontSize: "12px", marginTop: "8px" } },
     saved._restore_error || "");
 
-  // ---- model discovery datalists (refill when the endpoint changes; an
-  // endpoint change also invalidates a no-longer-compatible model id)
+  // Explicit model picker alongside manual entry for servers without discovery.
+  const modelPickers = {};
+  const discoveryGeneration = { purple: 0, orange: 0 };
+  for (const side of ["purple", "orange"]) {
+    const input = side === "purple" ? purpleModel : orangeModel;
+    const picker = el("select", { id: `su-${side}-model-picker`, class: "input",
+      "aria-label": `${side} discovered models` },
+      el("option", { value: "" }, "Choose discovered model"));
+    picker.addEventListener("change", () => {
+      if (picker.value) {
+        input.value = picker.value;
+        persistAndInvalidate();
+      }
+    });
+    input.addEventListener("input", () => {
+      picker.value = input.value;
+      persistAndInvalidate();
+    });
+    modelPickers[side] = picker;
+  }
   async function refreshModelList(side, epSel, modelIn) {
-    const dl = document.getElementById(`su-${side}-models`) || el("datalist", { id: `su-${side}-models` });
-    dl.innerHTML = "";
+    const picker = modelPickers[side];
+    const generation = ++discoveryGeneration[side];
     const e = epById[epSel.value];
-    if (!e || isFixture(e)) { modelIn.placeholder = `${side} model identifier`; return; }
-    modelIn.placeholder = `${side} model identifier (discovering…)`;
+    picker.replaceChildren(el("option", { value: "" }, "Discovering models…"));
+    picker.disabled = true;
+    if (!e || isFixture(e)) {
+      picker.replaceChildren(el("option", { value: "" }, "No discovery needed"));
+      return;
+    }
     try {
       const { models } = await api.get(`/api/endpoints/${e.id}/models`);
-      for (const m of models || []) dl.append(el("option", { value: m.id }));
-      modelIn.placeholder = `${side} model identifier (${(models || []).length} discovered)`;
+      if (generation !== discoveryGeneration[side]) return;
+      const ids = [...new Set((models || []).map(m => m.id).filter(id => typeof id === "string" && id.trim()))];
+      picker.replaceChildren(el("option", { value: "" }, ids.length ? "Choose discovered model" : "No models advertised"),
+        ...ids.map(id => el("option", { value: id }, id)));
+      picker.disabled = !ids.length;
+      if (!modelIn.value && ids.length === 1) {
+        modelIn.value = ids[0];
+        persistAndInvalidate();
+      }
+      picker.value = ids.includes(modelIn.value) ? modelIn.value : "";
+      modelIn.placeholder = ids.length ? "Model ID (manual override)" : "No models advertised — enter ID";
     } catch (_) {
-      modelIn.placeholder = `${side} model identifier (discovery unavailable — type it)`;
+      if (generation !== discoveryGeneration[side]) return;
+      picker.replaceChildren(el("option", { value: "" }, "Discovery unavailable"));
+      modelIn.placeholder = "Discovery unavailable — enter ID";
     }
   }
-  body.append(el("datalist", { id: "su-purple-models" }), el("datalist", { id: "su-orange-models" }));
 
   // ---- persistence (Defect C): every field writes through immediately; any
   // change invalidates a previous preflight (the fingerprint no longer
@@ -284,8 +319,7 @@ export async function renderSetup(container) {
       if (key === "purple_ep" || key === "orange_ep") {
         // changing an endpoint invalidates any incompatible model selection
         const side = key.startsWith("purple") ? purpleModel : orangeModel;
-        const ep = epById[ctl.value];
-        if (ep && isFixture(ep)) side.value = "";
+        side.value = "";
         refreshModelList(key.startsWith("purple") ? "purple" : "orange", ctl, side);
       }
       persistAndInvalidate();
@@ -367,6 +401,8 @@ export async function renderSetup(container) {
         el("label", { class: "mono", style: { fontSize: "11px", minWidth: "70px" } }, "orange ep"),
         orangeEp),
       el("div", { class: "field-row", style: { marginTop: "8px" } },
+        modelPickers.purple, modelPickers.orange),
+      el("div", { class: "field-row", style: { marginTop: "8px" } },
         purpleModel, orangeModel),
       el("div", { class: "field-row", style: { marginTop: "8px" } },
         el("label", { class: "mono", style: { fontSize: "11px", minWidth: "70px" } }, "mode"),
@@ -433,6 +469,7 @@ export async function renderSetup(container) {
       seed: cfg.seed,
       budget,
       energy: cfg.energy,
+      config: cfg.energy ? { energy_sources: [] } : {},
       role_reversal: cfg.role_reversal || undefined,
       roster: {
         purple: { agents: [{ template_id: cfg.purple_role, id: "p1",
@@ -447,7 +484,12 @@ export async function renderSetup(container) {
     };
   }
 
+  let preflightRequest = 0;
   async function preflight() {
+    invalidatePreflight("revalidating configuration");
+    persistSilent();
+    const snapshot = JSON.stringify(readConfig());
+    const request = ++preflightRequest;
     preflightOut.innerHTML = "";
     const payload = buildPayload();
     if (!payload.execution_mode) {
@@ -459,10 +501,12 @@ export async function renderSetup(container) {
     try {
       res = await api.post("/api/preflight", payload);
     } catch (e) {
+      if (request !== preflightRequest || snapshot !== JSON.stringify(readConfig())) return;
       preflightOut.append(el("div", { style: { color: "#EF4444", fontSize: "12px" } },
         `✗ preflight failed: ${e.message}`));
       return;
     }
+    if (request !== preflightRequest || snapshot !== JSON.stringify(readConfig())) return;
     for (const c of res.checks) {
       preflightOut.append(el("div", { class: "mono", style: { fontSize: "12px" } },
         el("span", { style: { color: c.ok ? "#4ADE80" : "#EF4444" } }, c.ok ? "✓" : "✗"),
@@ -485,6 +529,7 @@ export async function renderSetup(container) {
       preflightOut.append(el("div", { class: "mono", style: { fontSize: "12px", marginTop: "6px" } },
         el("span", { style: { color: "#EF4444" } }, "NOT READY — resolve the failed checks")));
       startBtn.disabled = true;
+      persistSilent();
     }
     updateGating();
   }
@@ -493,6 +538,7 @@ export async function renderSetup(container) {
   // with faction colors and verification status, before anything starts.
   async function confirmAndStart() {
     const cfg = readConfig();
+    const confirmedFingerprint = preflightFP;
     const p = epById[cfg.purple_ep], o = epById[cfg.orange_ep];
     if (!cfg.execution_mode) { toast("select an execution mode first", "error"); return; }
     if (!preflightFP) { toast("run preflight validation first — the start button should already be disabled", "error"); return; }
@@ -559,6 +605,10 @@ export async function renderSetup(container) {
       }
       return null;
     })();
+    if (confirmedFingerprint !== preflightFP || JSON.stringify(cfg) !== JSON.stringify(readConfig())) {
+      toast("configuration changed — run preflight again", "warn");
+      return;
+    }
     const modal = openModal("confirm competition startup", el("div", {},
       faction("purple", p, cfg.purple_model, cfg.purple_role, !p),
       faction("orange", o, cfg.orange_model, cfg.orange_role, !o),
@@ -581,8 +631,13 @@ export async function renderSetup(container) {
       el("button", { class: "btn", onclick: () => modal.close() }, "cancel"),
       el("button", { class: "btn primary", onclick: async () => {
         modal.close();
+        if (confirmedFingerprint !== preflightFP || JSON.stringify(cfg) !== JSON.stringify(readConfig())) {
+          toast("configuration changed — run preflight again", "warn");
+          return;
+        }
+        startBtn.disabled = true;
         const payload = buildPayload();
-        payload.preflight_fingerprint = preflightFP;
+        payload.preflight_fingerprint = confirmedFingerprint;
         payload.title = cfg.execution_mode === "live"
           ? "First live match (setup assistant)"
           : `${cfg.execution_mode} competition (setup assistant)`; // fixture matches are NEVER titled "First live match"
@@ -599,9 +654,15 @@ export async function renderSetup(container) {
         try {
           await api.post(`/api/matches/${res.match.id}/start`, {});
         } catch (e) {
-          toast(`match created but failed to start: ${e.message}`, "error");
+          toast(`match ${res.match.id} created but failed to start: ${e.message}`, "error");
+          return;
         }
-        location.hash = "#/spectator";
+        sessionStorage.setItem("cc_match", res.match.id);
+        // D3 (v0.8.5): go straight to the FUNCTIONAL animated arena — the
+        // Command Center. The old flow navigated to an incomplete spectator
+        // page; the Command Center IS the live view (fullscreen Spectator
+        // remains available from it).
+        location.hash = "#/command";
       } }, "start — confirmed"),
     ]);
   }

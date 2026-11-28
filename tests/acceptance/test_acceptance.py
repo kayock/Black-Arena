@@ -76,16 +76,24 @@ class TestAcceptance(BaseTestCase):
                 return e.code, payload
             raise AssertionError(f"{method} {path} -> {e.code}: {payload}")
 
+    def _preflight_create(self, payload):
+        """v0.8.5 (D12): live competitions require a successful preflight of
+        this exact configuration — run it and present the fingerprint."""
+        st, res = self.api("POST", "/api/preflight", payload)
+        self.assertTrue(res.get("ready"), f"preflight not ready: {res}")
+        return self.api("POST", "/api/matches",
+                        {**payload, "preflight_fingerprint": res["fingerprint"]})
+
     def _run_match(self, scripts=None, title="acceptance"):
-        self.world.script("mp", scripts and scripts.get("mp") or ['{"verb": "wait", "params": {}}'])
-        self.world.script("mo", scripts and scripts.get("mo") or ['{"verb": "wait", "params": {}}'])
+        self.world.script("fixture-alpha", scripts and scripts.get("fixture-alpha") or ['{"verb": "wait", "params": {}}'])
+        self.world.script("fixture-beta", scripts and scripts.get("fixture-beta") or ['{"verb": "wait", "params": {}}'])
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": None,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": None,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
         # register the fixture endpoint in the app db
         _, res = self.api("POST", "/api/endpoints",
@@ -95,8 +103,7 @@ class TestAcceptance(BaseTestCase):
         for side in roster.values():
             for a in side["agents"]:
                 a["endpoint_id"] = epid
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title, "roster": roster})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title, "roster": roster, "execution_mode": "live"})
         mid = res["match"]["id"]
         self.api("POST", f"/api/matches/{mid}/start")
         deadline = time.time() + 40
@@ -115,14 +122,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 1
@@ -184,11 +190,11 @@ class TestAcceptance(BaseTestCase):
         for side in match["roster"].values():
             for a in side["agents"]:
                 models.add(a["model"])
-        self.assertEqual(models, {"mp", "mo"})
+        self.assertEqual(models, {"fixture-alpha", "fixture-beta"})
         _, res = self.api("GET", f"/api/matches/{mid}/events")
         requested = {e["payload"]["model"] for e in res["events"]
                      if e["type"] == "model_request"}
-        self.assertEqual(requested, {"mp", "mo"})
+        self.assertEqual(requested, {"fixture-alpha", "fixture-beta"})
 
     # ------------------------------------------------------------- 6
     def test_06_two_agents_compete_in_same_match(self):
@@ -203,8 +209,8 @@ class TestAcceptance(BaseTestCase):
     def test_07_responses_become_validated_actions(self):
         """7. Model responses are converted into validated game actions."""
         mid, _ = self._run_match(scripts={
-            "mp": [json.dumps({"verb": "defend", "params": {"target": "room_a"}})],
-            "mo": [json.dumps({"verb": "move", "params": {"to": "room_a"}})],
+            "fixture-alpha": [json.dumps({"verb": "defend", "params": {"target": "room_a"}})],
+            "fixture-beta": [json.dumps({"verb": "move", "params": {"to": "room_a"}})],
         })
         _, res = self.api("GET", f"/api/matches/{mid}/events")
         accepted = {(e["payload"]["verb"], e["actor"]) for e in res["events"]
@@ -268,14 +274,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 10
@@ -304,14 +309,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 11
@@ -348,14 +352,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 12
@@ -375,22 +378,21 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 13
     def test_13_replay_reconstructs_recorded_state(self):
         """13. Replay reconstructs the recorded arena state."""
         mid, match = self._run_match(scripts={
-            "mp": [json.dumps({"verb": "wait", "params": {}})],
-            "mo": [json.dumps({"verb": "move", "params": {"to": "room_a"}})],
+            "fixture-alpha": [json.dumps({"verb": "wait", "params": {}})],
+            "fixture-beta": [json.dumps({"verb": "move", "params": {"to": "room_a"}})],
         })
         _, rep = self.api("GET", f"/api/matches/{mid}/replay?states=0")
         self.assertTrue(rep["log_integrity"]["intact"])
@@ -405,14 +407,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 14
@@ -442,14 +443,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 15
@@ -487,14 +487,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 16
@@ -510,9 +509,24 @@ class TestAcceptance(BaseTestCase):
                                          "endpoint_id": epid, "model": "m", "params": {}}]},
                   "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "h",
                                          "endpoint_id": epid, "model": "m", "params": {}}]}}
-        _, res = self.api("POST", "/api/matches", {"scenario_id": "sandbox_blank",
-                                                   "title": "connfail", "roster": roster})
-        mid = res["match"]["id"]
+        # v0.8.5: a broken endpoint is REFUSED at preflight with a clear,
+        # actionable message — it can no longer enter any competition.
+        st, res = self.api("POST", "/api/preflight", {"scenario_id": "sandbox_blank",
+                                                      "title": "connfail", "roster": roster,
+                                                      "execution_mode": "live", "seed": 1})
+        self.assertFalse(res["ready"])
+        detail = "; ".join(c["detail"] for c in res["checks"] if not c["ok"])
+        self.assertIn("unreachable", detail)
+        st, res = self.api("POST", "/api/matches", {"scenario_id": "sandbox_blank",
+                                                    "title": "connfail", "roster": roster,
+                                                    "execution_mode": "live"},
+                           expect_error=True)
+        self.assertIn(st, (400, 409))
+        # in-match honesty: a VALIDATED live match whose endpoint dies records
+        # failures and never invents actions (D1: not "model failure")
+        mid = self._make_match(title="endpoint dies mid match")
+        self.world.openai.shutdown()
+        self.world.openai.server_close()
         self.api("POST", f"/api/matches/{mid}/start")
         deadline = time.time() + 25
         while time.time() < deadline:
@@ -531,14 +545,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 17
@@ -565,14 +578,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 18
@@ -608,14 +620,13 @@ class TestAcceptance(BaseTestCase):
         roster = {
             "purple": {"agents": [{"template_id": "agt_brass_guardian", "id": "a_guard",
                                    "display_name": "GUARD", "endpoint_id": epid,
-                                   "model": "mp", "params": {}}]},
+                                   "model": "fixture-alpha", "params": {}}]},
             "orange": {"agents": [{"template_id": "agt_pip_hunter", "id": "a_hunt",
                                    "display_name": "HUNT", "endpoint_id": epid,
-                                   "model": "mo", "params": {}}]},
+                                   "model": "fixture-beta", "params": {}}]},
         }
-        _, res = self.api("POST", "/api/matches",
-                          {"scenario_id": "sandbox_blank", "title": title,
-                           "roster": roster, "seed": seed})
+        _, res = self._preflight_create({"scenario_id": "sandbox_blank", "title": title,
+                           "roster": roster, "seed": seed, "execution_mode": "live"})
         return res["match"]["id"]
 
     # ------------------------------------------------------------- 19

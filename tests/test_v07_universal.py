@@ -48,9 +48,15 @@ class TestUniversalParticipants(AppHarness):
                                  '{"verb": "wait", "params": {}}'])
 
     def _register_external(self, name, ptype="external_platform", arch="ref-v1"):
+        # v0.8.5 (D12): a competition-eligible external participant needs a
+        # contact URL (preflight enforces it). These tests exercise IN-MATCH
+        # failure honesty, so the contact points at the fixture world — an
+        # HTTP server that is reachable but does not speak the participant
+        # protocol, producing recorded failures and never fabricated actions.
         _, res = self.api(self.base, "POST", "/api/participants",
                           {"name": name, "type": ptype, "architecture": arch,
-                           "platform_version": "1.0", "capabilities": {"parallel": True}})
+                           "platform_version": "1.0", "capabilities": {"parallel": True},
+                           "contact_url": self.world.openai_url})
         self.pid = res["participant_id"]
         self.psecret = res["secret"]
         return self.pid
@@ -100,7 +106,8 @@ class TestUniversalParticipants(AppHarness):
         _, res = self.api(self.base, "POST", "/api/matches",
                           {"scenario_id": "sandbox_blank",
                            "title": "native vs external (reference)",
-                           "roster": roster, "seed": 42, "config": {}})
+                           "roster": roster, "seed": 42, "config": {},
+                           "execution_mode": "mixed"})
         return res["match"]["id"], mesh_pid
 
     # ------------------------------------------------------------ 3: native vs external
@@ -127,7 +134,8 @@ class TestUniversalParticipants(AppHarness):
             _, res = self.api(self.base, "POST", "/api/matches",
                               {"scenario_id": "sandbox_blank",
                                "title": "native vs external (reference)",
-                               "roster": roster, "seed": 42, "config": {}})
+                               "roster": roster, "seed": 42, "config": {},
+                           "execution_mode": "mixed"})
             mid = res["match"]["id"]
             self.api(self.base, "POST", f"/api/matches/{mid}/start")
             match = self.wait_status(self.base, mid, ("completed", "terminated"),
@@ -174,10 +182,15 @@ class TestUniversalParticipants(AppHarness):
                                        "id": "meshB_1", "participant_id": r2["participant_id"],
                                        "participant_timeout_s": 15}]},
             }
+            _, pf = self.api(self.base, "POST", "/api/preflight",
+                             {"scenario_id": "sandbox_blank", "roster": roster,
+                              "seed": 99, "execution_mode": "live"})
             _, res = self.api(self.base, "POST", "/api/matches",
                               {"scenario_id": "sandbox_blank",
                                "title": "external vs external (reference)",
-                               "roster": roster, "seed": 99, "config": {}})
+                               "roster": roster, "seed": 99, "config": {},
+                               "execution_mode": "live",
+                               "preflight_fingerprint": pf["fingerprint"]})
             mid = res["match"]["id"]
             self.api(self.base, "POST", f"/api/matches/{mid}/start")
             match = self.wait_status(self.base, mid, ("completed", "terminated"),
@@ -211,7 +224,8 @@ class TestUniversalParticipants(AppHarness):
         }
         _, res = self.api(self.base, "POST", "/api/matches",
                           {"scenario_id": "sandbox_blank", "title": "no-contact external",
-                           "roster": roster, "seed": 7, "config": {}})
+                           "roster": roster, "seed": 7, "config": {},
+                           "execution_mode": "mixed"})
         mid = res["match"]["id"]
         self.api(self.base, "POST", f"/api/matches/{mid}/start")
         match = self.wait_status(self.base, mid, ("completed", "terminated"), timeout=90)
@@ -235,7 +249,8 @@ class TestUniversalParticipants(AppHarness):
         }
         _, res = self.api(self.base, "POST", "/api/matches",
                           {"scenario_id": "sandbox_blank", "title": "budgeted external",
-                           "roster": roster, "seed": 13, "config": {}})
+                           "roster": roster, "seed": 13, "config": {},
+                           "execution_mode": "mixed"})
         mid = res["match"]["id"]
         self.api(self.base, "POST", f"/api/matches/{mid}/start")
         match = self.wait_status(self.base, mid, ("completed", "terminated"), timeout=90)
@@ -268,7 +283,8 @@ class TestSwarmCompetition(AppHarness):
         super().setUp()
         _, res = self.api(self.base, "POST", "/api/endpoints",
                           {"name": "SWARM MOCK FIXTURE (testing only)",
-                           "kind": "openai_compat", "base_url": self.world.openai_url})
+                           "kind": "openai_compat", "base_url": self.world.openai_url,
+                           "fixture": True})
         self.epid = res["endpoint"]["id"]
         self.world.script("s1", ['{"verb": "inspect", "params": {"target": "atrium"}}'])
         self.world.script("s2", ['{"verb": "move", "params": {"to": "room_a"}}'])
@@ -341,7 +357,7 @@ class TestSwarmCompetition(AppHarness):
         _, r1 = self.api(self.base, "POST", "/api/matches",
                          {"scenario_id": "cti_facility_default",
                           "title": "trial A", "roster": roster, "seed": 77,
-                          "config": {}})
+                          "config": {}, "role_reversal": True})
         self.api(self.base, "POST", f"/api/matches/{r1['match']['id']}/start")
         self.wait_status(self.base, r1["match"]["id"], ("completed", "terminated"),
                          timeout=120)
@@ -349,7 +365,8 @@ class TestSwarmCompetition(AppHarness):
         _, r2 = self.api(self.base, "POST", "/api/matches",
                          {"scenario_id": "cti_facility_default",
                           "title": "trial B (roles preserved, same seed)",
-                          "roster": roster2, "seed": 77, "config": {}})
+                          "roster": roster2, "seed": 77, "config": {},
+                          "role_reversal": True})
         self.api(self.base, "POST", f"/api/matches/{r2['match']['id']}/start")
         self.wait_status(self.base, r2["match"]["id"], ("completed", "terminated"),
                          timeout=120)

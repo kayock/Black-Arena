@@ -1,5 +1,102 @@
 # Changelog
 
+## v1.0.1 — Independent repairs
+
+See `REPAIR_REPORT.md` for the changes, validation evidence and remaining limitations.
+
+## v1.0.0 — Reliable Release (Milestones 1–5)
+
+v1.0.0 completes the reliability-and-integrity milestone (M1), the operator
+independence milestone (M2), the entertainment core (M3), the Trophy Room
+(M4) and seasons (M5). It contains NO new inference behavior: all changes
+are reliability, honesty-of-reporting, usability and derived-record work.
+
+### Final stabilization pass
+- Fixed the agent-id collision at match start: roster agents without an
+  explicit id no longer inherit their template id (two agents from the same
+  template — a legitimate lineup — previously failed validation with
+  "duplicate agent id").
+- Fixed the LIVE COMMENTARY panel (missing import — broken since M3), the
+  tournament bracket modal freezing on terminal state (stale "pending"
+  rounds shown instead of the outcome), and the spectator's inability to
+  resume watching a match after an application restart (RECENT group now
+  replays from the verified log).
+- The arena badge now labels the execution classification (FIXTURE / MIXED /
+  HUMAN) beside scenario and seed.
+- Browser E2E: 10/10 workflows passing, verified twice consecutively; W6's
+  intermittent create failure root-caused (agent-id collision + a silent
+  roster fallback in the test) and eliminated. No timeouts were inflated to
+  conceal stalls.
+
+### Milestone 1 — reliability and integrity repair (D1–D20)
+- Async tournament engine (black_arena/server/tournament.py): deterministic
+  bracket generation (round robin, repeated, role reversal, elimination with
+  byes), one match at a time in a background worker, resumable after restart
+  (specs ride in the round record), authoritative winners mapped to bracket
+  sides — never score sums.
+- Fixed the tournament worker infinite loop on stale bye rows (the worker
+  re-marked the same byes forever — previously indistinguishable from a
+  database hang).
+- Preflight now resolves roster_id references: saved rosters are validated
+  as the actual competitors they contain, and the fingerprint binds them.
+- Schema migration v8 (round seq), v9 (seasons) — additive, preserving all
+  existing data.
+- Storage hardening: per-thread writer connections, bounded write-lock
+  acquisition (a stalled writer fails honestly instead of hanging workers),
+  reader cursors always closed (WAL snapshot hygiene), graceful drain marks
+  interrupted matches honestly.
+- Frontend: tournament bracket UI with live standings; searchable model
+  picker with manual entry (D10); mandatory preflight flow in the Command
+  Center (D12); stable modal hooks for testing.
+- Dedicated regression suites for D4/D6/D7/D18/D19 + tournament API + SSE
+  replay/gap semantics (tests/test_v085_reliability.py).
+
+### Milestone 2 — operator independence (v0.8.6)
+- Connection Center status: GET /api/connections/status — concurrent short
+  probes, 10 s cache, refresh parameter.
+- One-click REMATCH: POST /api/matches/{id}/rematch — same roster and
+  configuration, deterministic new seed, validated afresh through the shared
+  authoritative creation path.
+- Quick Match screen: persistent configuration (server-side settings),
+  one-click LIVE start (auto preflight → create → start → Command Center),
+  labeled fixture-test start, connection status strip.
+
+### Milestone 3 — entertainment core (v0.9.0)
+- Local deterministic commentary (frontend/js/arena/commentary.js):
+  play-by-play derived ONLY from Witness events — no external AI, no extra
+  model requests, nothing invented.
+- Winner celebration banner in the Command Center driven by the
+  authoritative match winner; rematch + replay shortcuts on the banner.
+- Spectator commentary ticker.
+
+### Milestone 4 — Trophy Room (v0.9.5)
+- GET /api/career: per-model careers (stable identity D7 semantics, fixture
+  competitions excluded D6, per-match dedup), verified champions
+  (elimination finals / declared championships), rule-based achievements
+  with cited evidence (First Blood, Iron Mind, Undefeated Streak,
+  Marathoner, Champion).
+- Trophy Room screen: champions, career leaderboard, achievements gallery.
+
+### Milestone 5 — seasons (v1.0.0)
+- Seasons: purely organizational periods. New matches, rematches and
+  tournaments join the ACTIVE season automatically — stamped on the record
+  row, OUTSIDE the validated configuration, so preflight fingerprints are
+  unaffected. Closing a season preserves its standings forever.
+- Per-season standings derived at query time with the same integrity
+  semantics as careers (completed non-fixture competitions only, stable
+  model identities, wins from authoritative outcomes).
+- Season management in the Trophy Room (create → active → close →
+  standings); active season indicator in Quick Match.
+- Deletion guard: a season with recorded competitions can only be closed,
+  never deleted — history is never rewritten.
+
+### Efficiency and resource discipline
+- No new polling, background workers or memory consumers; seasons and the
+  Trophy Room are computed on demand from stored rows.
+- No additional LLM requests anywhere in M2–M5.
+- Existing context limits, timeouts and budgets untouched.
+
+
 ## v0.8.4 — Command Center & Live Intelligence Refinement
 
 Baseline: GitHub kayock/Black-Arena @ c7ec2fba4c55e0a61aed815fe7a0ffc3c5ded853 (v0.8.3).

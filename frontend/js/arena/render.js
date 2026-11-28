@@ -42,8 +42,8 @@ export class ArenaView {
     this.showMinimap = false;
     canvas.addEventListener("click", (e) => this._click(e));
     canvas.addEventListener("mousedown", (e) => this._dragStart(e));
-    window.addEventListener("mousemove", this._dragMove = (e) => this._dragMove(e));
-    window.addEventListener("mouseup", this._dragEnd = (e) => this._dragEnd(e));
+    window.addEventListener("mousemove", this._onDragMove = (e) => this._dragMove(e));
+    window.addEventListener("mouseup", this._onDragEnd = (e) => this._dragEnd(e));
     canvas.addEventListener("wheel", (e) => this._wheel(e), { passive: false });
     canvas.addEventListener("dblclick", (e) => { e.preventDefault(); this.fitAll(); });
     // touch: single-finger pan, pinch zoom (touchpad/touch navigation)
@@ -58,8 +58,8 @@ export class ArenaView {
   destroy() {
     this.stop();
     this._resizeObs?.disconnect();
-    window.removeEventListener("mousemove", this._dragMove);
-    window.removeEventListener("mouseup", this._dragEnd);
+    window.removeEventListener("mousemove", this._onDragMove);
+    window.removeEventListener("mouseup", this._onDragEnd);
   }
 
   start() {
@@ -668,7 +668,7 @@ export class ArenaView {
   _drawFx(f, now) {
     const ctx = this.ctx;
     const k = Math.max(0.2, this.intensity);
-    const p = Math.min(1, (now - f.t0) / (f.dur / Math.max(0.5, k)));
+    const p = Math.max(0, Math.min(1, (now - f.t0) / (f.dur / Math.max(0.5, k))));
     if (f.kind === "ring") {
       ctx.strokeStyle = f.color;
       ctx.globalAlpha = 1 - p;
