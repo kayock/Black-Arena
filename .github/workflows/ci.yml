@@ -24,7 +24,7 @@ jobs:
       - name: Verify database repair and upgraded competition lifecycle
         run: python -m pytest -q tests/test_schema10_migration.py tests/test_v102_audit.py tests/test_api.py::TestAPI::test_competition_after_broken_schema9_upgrade
       - name: Run complete Python suite including acceptance
-        run: python -m pytest -q tests
+        run: python -m pytest -q -rs tests
       - name: JavaScript SSE regression
         run: node --experimental-default-type=module --test tests/test_sse_client.mjs
 
