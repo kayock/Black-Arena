@@ -1520,11 +1520,6 @@ class MatchRunner:
                     leaders = [t for t, v in totals.items() if v == best]
                     self.state.winner = leaders[0] if len(leaders) == 1 else ""
             final_hash = self.state.state_hash()
-            self.db.update_match(self.match_id, {
-                "status": status, "finished_at": now_iso(), "winner": self.state.winner,
-                "final_state": json.dumps(self.state.to_dict(), ensure_ascii=False),
-                "protocol_metrics": json.dumps(self.protocol_metrics, ensure_ascii=False),
-                "state_hash": final_hash})
             self.recorder.emit(E.E_MATCH_COMPLETED if status == "completed"
                                else E.E_MATCH_TERMINATED, "system", self.state.turn,
                                {"reason": reason, "winner": self.state.winner,
@@ -1532,6 +1527,12 @@ class MatchRunner:
             self._emit_final_scores()
             self._propose_lessons()
             self._stop_energy_session(final=(status == "completed"))
+            # Publish terminal database status only after final evidence is durable.
+            self.db.update_match(self.match_id, {
+                "status": status, "finished_at": now_iso(), "winner": self.state.winner,
+                "final_state": json.dumps(self.state.to_dict(), ensure_ascii=False),
+                "protocol_metrics": json.dumps(self.protocol_metrics, ensure_ascii=False),
+                "state_hash": final_hash})
 
     def _propose_lessons(self):
         """Phase 9: derive candidate lessons from OBSERVED failures only.
