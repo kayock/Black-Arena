@@ -1,4 +1,7 @@
 name: CI
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 on:
   push:
   pull_request:
@@ -19,7 +22,7 @@ jobs:
       - name: Run focused repair and timeout regressions
         run: python -m pytest -q tests/test_v101_repairs.py tests/test_adapters.py::TestAdapters::test_slow_endpoint_times_out tests/test_reliability.py::TestFailureInjection::test_slow_endpoint_wall_clock_timeout
       - name: Verify database repair and upgraded competition lifecycle
-        run: python -m pytest -q tests/test_schema10_migration.py tests/test_api.py::TestAPI::test_competition_after_broken_schema9_upgrade
+        run: python -m pytest -q tests/test_schema10_migration.py tests/test_v102_audit.py tests/test_api.py::TestAPI::test_competition_after_broken_schema9_upgrade
       - name: Run complete Python suite including acceptance
         run: python -m pytest -q tests
       - name: JavaScript SSE regression
@@ -75,7 +78,7 @@ jobs:
           cd "$RUNNER_TEMP/black-arena-package/Black-Arena-1.0.2"
           python -m black_arena version | grep -F '1.0.2'
           bash install.sh
-          python -m pytest -q tests/test_schema10_migration.py tests/test_api.py::TestAPI::test_competition_after_broken_schema9_upgrade
+          python -m pytest -q tests/test_schema10_migration.py tests/test_v102_audit.py tests/test_api.py::TestAPI::test_competition_after_broken_schema9_upgrade
           BLACK_ARENA_PORT=18787 bash start.sh
           trap 'bash stop.sh' EXIT
           python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://127.0.0.1:18787/api/health"))["ok"]'
@@ -85,3 +88,33 @@ jobs:
           name: Black-Arena-1.0.2
           path: dist/
           if-no-files-found: error
+
+  publish-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/release/v1.0.2'
+    needs: [package]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Black-Arena-1.0.2
+          path: dist
+      - name: Publish tested archive and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          if gh release view v1.0.2 >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace published files."
+            exit 1
+          fi
+          if gh api "repos/$GH_REPO/git/ref/tags/v1.0.2" >/dev/null 2>&1; then
+            echo "Tag already exists; refusing to publish from an unverified tag."
+            exit 1
+          fi
+          gh release create v1.0.2 dist/Black-Arena-1.0.2.zip dist/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "Black Arena v1.0.2" \
+            --notes "Database recovery, model discovery, startup integrity, arena controls and graceful shutdown repairs. Published only after backend, Chromium and extracted-package verification. Inference tests use fixtures; real local models remain unverified."
