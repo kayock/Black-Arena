@@ -79,3 +79,41 @@ def test_server_exits_cleanly_on_sigterm(tmp_path):
         if p.poll() is None:
             p.kill()
             p.communicate()
+
+
+def test_partial_tournament_not_counted_as_completed():
+    from black_arena.server.seasons import _season_tournament_stats
+    from unittest.mock import Mock
+    db = Mock()
+    db.list_tournaments.return_value = [
+        {"season_id": "s", "status": "done"},
+        {"season_id": "s", "status": "partial"},
+        {"season_id": "s", "status": "running"},
+        {"season_id": "other", "status": "done"},
+    ]
+    assert _season_tournament_stats(db, "s") == {
+        "total": 3, "completed": 1, "partial": 1}
+
+
+@pytest.mark.parametrize("models,expected", [
+    ([{"id": "chosen"}], True),
+    ([{"id": "different"}], False),
+    ([], True),
+])
+def test_preflight_uses_single_discovery_response(models, expected):
+    from black_arena.server.integrity import _validate_side
+    from unittest.mock import Mock
+    db = Mock()
+    db.get_endpoint.return_value = {
+        "id": "ep", "kind": "openai_compat", "name": "fixture probe"}
+    adapter = Mock()
+    adapter.discover.return_value = models
+    checks = []
+    with patch("black_arena.adapters.base.get_adapter", return_value=adapter):
+        ok, kinds = _validate_side(
+            db, "purple", {"agents": [{"id": "p", "endpoint_id": "ep",
+                                      "model": "chosen"}]},
+            "live", checks, None, set())
+    assert ok is expected
+    assert kinds == ["live"]
+    adapter.discover.assert_called_once_with(db.get_endpoint.return_value)
