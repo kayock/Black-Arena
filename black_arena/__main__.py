@@ -54,16 +54,23 @@ def recover_interrupted(db) -> int:
 
 
 def cmd_serve(args):
-    ctx, d = build_context(args)
-    recovered = recover_interrupted(ctx.db)
-    if recovered:
-        print(f"  recovery:       {recovered} interrupted match(es) marked for resume", flush=True)
+    # Hold a process-scoped advisory lock for the entire server lifetime.
+    # The lock file is never unlinked: doing so could split lock ownership.
+    import fcntl
+    d = data_dir(args)
+    with open(os.path.join(d, "server.lock"), "a") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Black Arena data directory already has an active server")
+        _serve_owned(args, d)
+
+
+def _serve_owned(args, d):
     host = args.host or os.environ.get("BLACK_ARENA_HOST", "127.0.0.1")
     port = int(args.port or os.environ.get("BLACK_ARENA_PORT", "8787"))
 
     pid_path = os.path.join(d, "server.pid")
-    with open(pid_path, "w") as f:
-        f.write(str(os.getpid()))
     log_path = os.path.join(d, "server.log")
 
     # D19 (v0.8.5): graceful shutdown ordering. The signal handler only starts
@@ -129,7 +136,24 @@ def cmd_serve(args):
         except Exception:
             pass
 
-    httpd = serve(ctx, host, port)
+    ctx, _ = build_context(args)
+    try:
+        httpd = serve(ctx, host, port)
+    except BaseException:
+        ctx.db.close()
+        raise
+    try:
+        recovered = recover_interrupted(ctx.db)
+        if recovered:
+            print(f"  recovery:       {recovered} interrupted match(es) marked for resume", flush=True)
+        tmp_pid = pid_path + "." + str(os.getpid())
+        with open(tmp_pid, "w") as f:
+            f.write(str(os.getpid()))
+        os.replace(tmp_pid, pid_path)
+    except BaseException:
+        httpd.server_close()
+        ctx.db.close()
+        raise
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
     print(f"[{APP_NAME}] v{__version__} ({ENGINE_NAME} engine)", flush=True)
