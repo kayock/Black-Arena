@@ -711,38 +711,37 @@ class TestPromptFormattingPerProtocol(unittest.TestCase):
 
 
 class TestUpgradeFromV083Database(unittest.TestCase):
-    """Requirement 5: a v0.8.3-created database upgraded to v0.8.4 keeps every
+    """Requirement 5: a reconstructed v5 database upgraded to the current schema keeps every
     explicitly configured timeout; a fresh install naturally defaults to 1800."""
 
     def test_v083_db_migration_preserves_explicit_timeout(self):
         import os
-        import subprocess
-        import sys as _sys
-        baseline = "/home/z/my-project/v084/baseline"
-        if not os.path.isdir(baseline):
-            self.skipTest("v0.8.3 baseline tree not present in this environment")
+        import sqlite3
         import tempfile
-        tmpd = tempfile.mkdtemp()
-        dbpath = os.path.join(tmpd, "v083.db")
-        # 1. create a REAL v0.8.3 database with the baseline code
-        script = (
-            "import sys, os; sys.path.insert(0, %r); os.chdir(%r); "
-            "sys.path.insert(0, os.getcwd()); "
-            "from black_arena.storage.db import Database; "
-            "from black_arena.storage.seed import seed_builtin_content; "
-            "db = Database(%r); seed_builtin_content(db, os.getcwd()); "
-            "db.set_setting('server', {'request_timeout_s': 90, 'turn_delay_ms': 400}); "
-            "print(db._conn.execute('PRAGMA user_version').fetchone()[0])"
-        ) % (baseline, baseline, dbpath)
-        r = subprocess.run([_sys.executable, "-c", script], capture_output=True, text=True, timeout=120)
-        self.assertEqual(r.returncode, 0, r.stderr[-400:])
-        self.assertEqual(r.stdout.strip().splitlines()[-1], "5",
-                         "baseline db must be at user_version 5")
-        # 2. open it with the v0.8.4 code: migration 5 -> 6 must run and be
-        #    additive; the explicit 90 s timeout must survive untouched
-        from black_arena.storage.db import Database
+        from black_arena.storage.db import (
+            Database, SCHEMA_VERSION, _SCHEMA, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4,
+        )
+        tmpd = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpd.cleanup)
+        dbpath = os.path.join(tmpd.name, "v083.db")
+        # Reconstruct the documented v5 schema from the historical migration
+        # definitions, excluding tables/columns introduced in later versions.
+        # This is a synthetic migration fixture, not an original v0.8.3 binary.
+        with sqlite3.connect(dbpath) as conn:
+            conn.executescript(_SCHEMA)
+            conn.execute("DROP TABLE seasons")
+            conn.execute("ALTER TABLE lessons ADD COLUMN kind TEXT DEFAULT 'episodic'")
+            conn.execute("ALTER TABLE lessons ADD COLUMN evidence_refs TEXT DEFAULT '[]'")
+            conn.executescript(_SCHEMA_V2)
+            conn.executescript(_SCHEMA_V3)
+            conn.executescript(_SCHEMA_V4)
+            conn.execute("ALTER TABLE endpoints ADD COLUMN fixture INTEGER DEFAULT 0")
+            conn.execute("INSERT INTO settings(key,value) VALUES(?,?)",
+                         ("server", json.dumps({"request_timeout_s": 90, "turn_delay_ms": 400})))
+            conn.execute("PRAGMA user_version=5")
         db = Database(dbpath)
-        self.assertEqual(db._conn.execute("PRAGMA user_version").fetchone()[0], 6)
+        self.addCleanup(db.close)
+        self.assertEqual(db._conn.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
         server = db.get_setting("server", {})
         self.assertEqual(server.get("request_timeout_s"), 90,
                          "upgrade must not replace the explicit user timeout")
