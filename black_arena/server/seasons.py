@@ -94,7 +94,8 @@ def _season_match_stats(db, sid: str) -> dict:
 def _season_tournament_stats(db, sid: str) -> dict:
     ts = [t for t in db.list_tournaments() if t.get("season_id") == sid]
     return {"total": len(ts),
-            "completed": sum(1 for t in ts if t.get("status") in ("done", "partial"))}
+            "completed": sum(1 for t in ts if t.get("status") == "done"),
+            "partial": sum(1 for t in ts if t.get("status") == "partial")}
 
 
 def _season_matches(db, sid):
