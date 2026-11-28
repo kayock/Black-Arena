@@ -24,3 +24,27 @@ jobs:
         run: python -m pytest -q tests
       - name: JavaScript SSE regression
         run: node --experimental-default-type=module --test tests/test_sse_client.mjs
+
+  browser-e2e:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install browser test dependencies
+        run: |
+          python -m pip install playwright==1.57.0
+          python -m playwright install --with-deps chromium
+      - name: Execute browser workflows with labeled inference fixtures
+        run: python tests/e2e_browser.py
+      - name: Preserve browser verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-verification
+          path: |
+            verify/e2e_v100_results.json
+            verify/e2e_v100.log
+            verify/screenshots-e2e/
