@@ -373,6 +373,46 @@ def main():
             shot("05-preflight-modal")   # would otherwise keep it stacked
         workflow("W4 Mandatory preflight (UI + API enforcement)", lambda e: w4(e))
 
+        # Guided setup: exercise actual discovery controls without running
+        # a simulated endpoint under a genuine competition label.
+        def w4b(e):
+            close_any_modal()
+            from tests.mocks import _make_server, FakeOpenAIHandler
+            single, url = _make_server(FakeOpenAIHandler, models=["fixture-single"])
+            created = []
+            try:
+                for name, base in [("Setup Discovery Test A", world.openai_url),
+                                   ("Setup Discovery Test B", url)]:
+                    row = app.api("POST", "/api/endpoints", {
+                        "name": name, "kind": "openai_compat", "base_url": base
+                    })["endpoint"]
+                    created.append(row["id"])
+                goto_hash("/#/setup", "#su-purple-model-picker")
+                page.select_option("#su-purple-ep", created[0])
+                page.wait_for_function("""() => Array.from(document.querySelector('#su-purple-model-picker').options).some(o => o.value === 'fixture-alpha')""")
+                page.select_option("#su-purple-model-picker", "fixture-alpha")
+                check(e, page.input_value("#su-purple-model") == "fixture-alpha",
+                      "discovered model selected without typing")
+                page.select_option("#su-purple-ep", created[1])
+                page.wait_for_function("""() => document.querySelector('#su-purple-model').value === 'fixture-single'""")
+                check(e, page.input_value("#su-purple-model-picker") == "fixture-single",
+                      "endpoint switch clears stale model and auto-selects sole advertised ID")
+                page.select_option("#su-orange-ep", created[0])
+                page.wait_for_function("""() => Array.from(document.querySelector('#su-orange-model-picker').options).some(o => o.value === 'fixture-beta')""")
+                page.select_option("#su-orange-model-picker", "fixture-beta")
+                check(e, page.input_value("#su-orange-model") == "fixture-beta",
+                      "orange discovery remains independent of purple")
+                check(e, page.input_value("#su-purple-model") == "fixture-single",
+                      "orange selection does not alter purple")
+                shot("05b-guided-model-discovery")
+            finally:
+                for eid in created:
+                    app.api("DELETE", "/api/endpoints/" + eid)
+                single.shutdown()
+                single.server_close()
+                page.evaluate("localStorage.removeItem('black_arena_setup_v1')")
+        workflow("W4b Guided setup model discovery", w4b)
+
         # ---------------------------------------------------------- W5
         def w5(e):
             close_any_modal()
