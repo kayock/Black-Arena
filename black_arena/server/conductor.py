@@ -275,6 +275,8 @@ class MatchRunner:
                 self.state.phase = "running"
             else:
                 self.state = build_initial_state(self.effective_doc, self.match_id)
+                from ..witness.recorder import apply_campaign_reputation
+                apply_campaign_reputation(self.state, mcfg)
             self.recorder = WitnessRecorder(self.match_id, self.db, self.broadcast,
                                             resume=self.resume_from)
             if self.fed_hook:
