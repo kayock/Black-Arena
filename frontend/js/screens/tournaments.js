@@ -198,13 +198,14 @@ function createModal(rosters, scenarios, supportedFormats) {
       rosters.map((r) => el("option", { value: r.id }, `${r.name} (${r.team || "?"})`)));
     sel.addEventListener("change", () => {
       if (!sel.value || picked.has(sel.value)) return;
-      picked.add(sel.value);
-      const r = rosters.find((x) => x.id === sel.value);
+      const rosterId = sel.value;
+      picked.add(rosterId);
+      const r = rosters.find((x) => x.id === rosterId);
       const row = el("div", { class: "chip", style: { display: "inline-flex", gap: "6px", alignItems: "center", margin: "2px" } },
         el("span", {}, r.name), el("span", { class: "muted", style: { fontSize: "10px" } }, "×"));
       row.style.cursor = "pointer";
       row.title = "click to remove";
-      row.addEventListener("click", () => { picked.delete(sel.value); row.remove(); });
+      row.addEventListener("click", () => { picked.delete(rosterId); row.remove(); });
       compWrap.append(row);
       sel.value = "";
     });
