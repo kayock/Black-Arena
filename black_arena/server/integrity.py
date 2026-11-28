@@ -85,6 +85,16 @@ def endpoint_config_hash(ep):
     return canonical_hash({k: ep.get(k) for k in ("kind", "base_url", "params", "fixture")})
 
 
+def participant_config_hash(participant):
+    """Bind execution-relevant registration metadata, excluding credentials
+    and volatile heartbeat/status information."""
+    if not participant:
+        return None
+    return canonical_hash({k: participant.get(k) for k in
+                           ("id", "type", "architecture", "platform_version",
+                            "capabilities", "contact_url")})
+
+
 def competition_fingerprint(config: dict) -> str:
     """Stable fingerprint of the competition-relevant configuration.
 
@@ -120,6 +130,8 @@ def competition_fingerprint(config: dict) -> str:
                     "definition_hash": a.get("definition_hash"),
                     "endpoint_hash": a.get("endpoint_hash"),
                     "template_hash": a.get("template_hash"),
+                    **({"participant_hash": a["participant_hash"]}
+                       if a.get("participant_hash") is not None else {}),
                 }
                 for a in _side_agents(side)
             ]
@@ -212,8 +224,8 @@ def _validate_side(db, team, side, mode, checks, scen, scenario_roles,
                 ok = False
             else:
                 checks.append({"check": f"{team} participant ({aid})", "ok": True,
-                               "detail": "external participant registered — genuine "
-                                         "inference via its own architecture"})
+                               "detail": "external participant registered — inference "
+                                         "source declared, not independently verified"})
         elif kind == "remote":
             if not a.get("remote") or not (a.get("remote") or {}).get("lab_id"):
                 checks.append({"check": f"{team} participant ({aid})", "ok": False,
@@ -467,6 +479,7 @@ def validate_competition_config(db, body: dict) -> dict:
                     "definition_hash": canonical_hash(a),
                     "endpoint_hash": endpoint_config_hash(db.get_endpoint(a.get("endpoint_id") or "") if a.get("endpoint_id") else None),
                     "template_hash": canonical_hash((db.get_agent(a.get("template_id") or "") or {}).get("definition") or {}) if a.get("template_id") else None,
+                    "participant_hash": participant_config_hash(db.get_participant(a["participant_id"])) if a.get("participant_id") else None,
                 }
                 for a in ((roster.get(team) or {}).get("agents") or [])
             ] for team in ("purple", "orange")
