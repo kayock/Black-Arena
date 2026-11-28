@@ -6,6 +6,7 @@ they receive projections and return verbs.
 """
 
 import json
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -52,9 +53,12 @@ def http_json(url: str, method: str = "GET", body: Optional[dict] = None,
         raise AdapterError(f"HTTP {e.code} from endpoint: {detail or e.reason}",
                            kind="http", status=e.code)
     except urllib.error.URLError as e:
-        reason = str(getattr(e, "reason", e))
+        cause = getattr(e, "reason", e)
+        if isinstance(cause, (TimeoutError, socket.timeout)):
+            raise AdapterError(f"request timed out after {timeout}s", kind="timeout") from e
+        reason = str(cause)
         raise AdapterError(f"connection failed: {reason}", kind="connection")
-    except TimeoutError:
+    except (TimeoutError, socket.timeout):
         raise AdapterError(f"request timed out after {timeout}s", kind="timeout")
     except OSError as e:
         raise AdapterError(f"connection failed: {e}", kind="connection")

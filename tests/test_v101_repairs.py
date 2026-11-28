@@ -115,3 +115,20 @@ def test_model_limit_added_with_request_already_running():
         scheduler.acquire('e','m',timeout_s=0)
     scheduler.release(ticket)
     scheduler.release(scheduler.acquire('e','m',timeout_s=0))
+
+
+def test_http_timeout_classification():
+    import socket
+    import urllib.error
+    from unittest.mock import patch
+    from black_arena.adapters.base import http_json
+    for error in (socket.timeout("timed out"), TimeoutError("timed out"),
+                  urllib.error.URLError(socket.timeout("timed out"))):
+        with patch("urllib.request.urlopen", side_effect=error):
+            with pytest.raises(AdapterError) as exc:
+                http_json("http://localhost:1")
+            assert exc.value.kind == "timeout"
+    with patch("urllib.request.urlopen", side_effect=urllib.error.URLError(ConnectionRefusedError("refused"))):
+        with pytest.raises(AdapterError) as exc:
+            http_json("http://localhost:1")
+        assert exc.value.kind == "connection"
