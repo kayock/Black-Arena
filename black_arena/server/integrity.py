@@ -201,8 +201,9 @@ def _validate_side(db, team, side, mode, checks, scen, scenario_roles,
                         ok = False
                     else:
                         checks.append({"check": f"{team} endpoint ({ep.get('name')})",
-                                       "ok": True, "detail": "reachable, real inference endpoint",
-                                       "verified": True})
+                                       "ok": True, "detail": ("reachable; model identifier advertised, inference not independently verified"
+                                                               if ids else "reachable; no models advertised, manual identifier unverified"),
+                                       "verified": bool(ids)})
                 except Exception as e:
                     checks.append({"check": f"{team} endpoint ({ep.get('name')})", "ok": False,
                                    "detail": f"unreachable: {str(e)[:120]}"})
