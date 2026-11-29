@@ -252,10 +252,9 @@ class TestRecoveryAndCancellation(AppHarness):
         with self.ctx.runner_lock:
             _runners = list(self.ctx.runners.values())
         for _r in _runners:
-            try:
-                _r.shutdown_drain(timeout=5.0)
-            except Exception:
-                pass
+            report = _r.shutdown_drain(timeout=5.0)
+            self.assertTrue(report["thread_stopped"],
+                            f"original runner still writing during recovery: {report}")
         self.ctx.db.close()
         ctx2, httpd2, base2 = self.start_app()
         try:
