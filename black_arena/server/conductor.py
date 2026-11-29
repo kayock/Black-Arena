@@ -165,6 +165,7 @@ class MatchRunner:
         # D20 (v0.8.5): bounded inference-worker lifecycle registry.
         self._workers: list = []
         self._workers_lock = threading.Lock()
+        self._worker_prefix = f"inference-{id(self):x}-"
 
     # ------------------------------------------------------------- lifecycle
     def start(self) -> dict:
@@ -964,7 +965,7 @@ class MatchRunner:
         request_params = dict(binding.get("params") or {})
         if gen_params:
             request_params.update(gen_params)
-        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inference")
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=self._worker_prefix)
         with self._workers_lock:
             self._workers.append(executor)
         t0 = time.monotonic()
@@ -981,10 +982,12 @@ class MatchRunner:
             self.scheduler.release(ticket)
             raise
         def release_when_done(_future):
-            with self._workers_lock:
-                if executor in self._workers:
-                    self._workers.remove(executor)
-            self.scheduler.release(ticket)
+            try:
+                self.scheduler.release(ticket)
+            finally:
+                with self._workers_lock:
+                    if executor in self._workers:
+                        self._workers.remove(executor)
         fut.add_done_callback(release_when_done)
         effective_timeout = request_params.get("timeout") or (endpoint.get("params") or {}).get("timeout") or self.request_timeout
         poll_deadline = t0 + float(effective_timeout) + 5.0
@@ -1019,13 +1022,13 @@ class MatchRunner:
         an honest accounting — a running inference that cannot be interrupted
         is reported, not hidden."""
         with self._workers_lock:
-            workers, self._workers = list(self._workers), []
+            workers = list(self._workers)
         abandoned = 0
         for ex in workers:
             ex.shutdown(wait=False, cancel_futures=True)
         deadline = time.monotonic() + timeout
         for t in threading.enumerate():
-            if t.name and t.name.startswith("inference") and t is not threading.current_thread():
+            if t.name and t.name.startswith(self._worker_prefix) and t is not threading.current_thread():
                 t.join(max(0.0, deadline - time.monotonic()))
                 if t.is_alive():
                     abandoned += 1
