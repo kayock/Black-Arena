@@ -180,13 +180,13 @@ class Handler(BaseHTTPRequestHandler):
             since = 0
         sub = self.ctx.hub.subscribe(match_id=match_id,
                                      since_seq=since if since else None)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
             if match_id:
                 try:
                     rows = self.ctx.db.get_events(match_id, since_seq=max(0, since))
@@ -208,7 +208,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+            self.close_connection = True
         finally:
             self.ctx.hub.unsubscribe(sub)
 
