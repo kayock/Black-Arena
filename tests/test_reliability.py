@@ -64,16 +64,23 @@ class AppHarness(BaseTestCase):
         self.ctx, self.httpd, self.base = self.start_app()
 
     def tearDown(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
-        # Close the app's Database (distinct from BaseTestCase.self.db) so WAL
-        # reader-pool connections do not leak ResourceWarnings.
+        # Recovery tests may already have closed the original application.
+        # Stop accepting requests, then drain writers before closing SQLite.
         try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            with self.ctx.runner_lock:
+                runners = list(self.ctx.runners.values())
+            for runner in runners:
+                report = runner.shutdown_drain(timeout=5.0)
+                self.assertTrue(report["thread_stopped"],
+                                f"runner still active during teardown: {report}")
             self.ctx.db.close()
-        except Exception:
-            pass
-        self.world.__exit__()
-        super().tearDown()
+        finally:
+            try:
+                self.world.__exit__()
+            finally:
+                super().tearDown()
 
     def make_match(self, base, scripts, title="reliability", human=False):
         _, res = self.api(base, "POST", "/api/endpoints",
@@ -256,26 +263,23 @@ class TestRecoveryAndCancellation(AppHarness):
             self.assertTrue(report["thread_stopped"],
                             f"original runner still writing during recovery: {report}")
         self.ctx.db.close()
-        ctx2, httpd2, base2 = self.start_app()
-        try:
-            _, res = self.api(base2, "GET", f"/api/matches/{mid}")
-            self.assertEqual(res["match"]["status"], "interrupted",
-                             "startup recovery must mark stale running matches")
-            n_before = len(self.api(base2, "GET", f"/api/matches/{mid}/events")[1]["events"])
-            self.api(base2, "POST", f"/api/matches/{mid}/start")  # resume
-            match = self.wait_status(base2, mid, ("completed", "terminated"))
-            _, res = self.api(base2, "GET", f"/api/matches/{mid}/events")
-            n_after = len(res["events"])
-            self.assertGreater(n_after, n_before, "chain continues after resume")
-            seqs = [e["seq"] for e in res["events"]]
-            self.assertEqual(seqs, list(range(1, len(seqs) + 1)),
-                             "event chain must stay contiguous across the resume")
-            _, rep = self.api(base2, "GET", f"/api/matches/{mid}/verify")
-            self.assertTrue(rep["intact"], "hash chain intact after recovery")
-        finally:
-            httpd2.shutdown()
-            httpd2.server_close()
-            ctx2.db.close()
+        self.ctx, self.httpd, self.base = self.start_app()
+        ctx2, httpd2, base2 = self.ctx, self.httpd, self.base
+        _, res = self.api(base2, "GET", f"/api/matches/{mid}")
+        self.assertEqual(res["match"]["status"], "interrupted",
+                         "startup recovery must mark stale running matches")
+        n_before = len(self.api(base2, "GET", f"/api/matches/{mid}/events")[1]["events"])
+        self.api(base2, "POST", f"/api/matches/{mid}/start")  # resume
+        match = self.wait_status(base2, mid, ("completed", "terminated"))
+        _, res = self.api(base2, "GET", f"/api/matches/{mid}/events")
+        n_after = len(res["events"])
+        self.assertGreater(n_after, n_before, "chain continues after resume")
+        seqs = [e["seq"] for e in res["events"]]
+        self.assertEqual(seqs, list(range(1, len(seqs) + 1)),
+                         "event chain must stay contiguous across the resume")
+        _, rep = self.api(base2, "GET", f"/api/matches/{mid}/verify")
+        self.assertTrue(rep["intact"], "hash chain intact after recovery")
+
 
     def test_cancellation_during_active_inference(self):
         """Terminate while a slow inference is in flight: the turn aborts, the
