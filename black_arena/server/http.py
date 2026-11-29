@@ -37,9 +37,33 @@ class AppContext:
         self.runners = {}          # match_id -> MatchRunner
         self.started_at = __import__("time").time()
         self.runner_lock = threading.Lock()
+        self.research_lock = threading.Lock()
+        self.research_active = set()
         self.tournament_lock = threading.Lock()
         self.tournament_workers = {}
         self.shutting_down = threading.Event()
+
+    def start_research_match(self, runner):
+        with self.runner_lock:
+            if self.shutting_down.is_set():
+                return {"error": "application shutting down"}
+            if runner.match_id in self.runners:
+                return {"error": "match already has a runner"}
+            self.runners[runner.match_id] = runner
+            return runner.start()
+
+    def run_research(self, key, callback):
+        with self.research_lock:
+            if self.shutting_down.is_set():
+                raise ApiError(503, "application shutting down")
+            if key in self.research_active:
+                raise ApiError(409, "research execution already active")
+            self.research_active.add(key)
+        try:
+            return callback()
+        finally:
+            with self.research_lock:
+                self.research_active.discard(key)
 
     def runner(self, match_id):
         with self.runner_lock:

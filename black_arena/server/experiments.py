@@ -47,10 +47,12 @@ def validate_definition(defn: dict) -> Optional[str]:
 class ExperimentRunner:
     """Executes trial matches sequentially and aggregates results."""
 
-    def __init__(self, db, hub_broadcast, prompt_max_chars=24000):
+    def __init__(self, db, hub_broadcast, prompt_max_chars=24000, start_match=None, stopping=None):
         self.db = db
         self.broadcast = hub_broadcast
         self.prompt_max_chars = prompt_max_chars
+        self.start_match = start_match or (lambda runner: runner.start())
+        self.stopping = stopping or (lambda: False)
 
     def run(self, experiment_id: str, max_wait_per_match: float = 600.0) -> dict:
         exp = self.db.get_experiment(experiment_id)
@@ -70,6 +72,9 @@ class ExperimentRunner:
         import time as _time
         for arm in defn["arms"]:
             for trial_no in range(1, int(defn.get("trials_per_arm", 1)) + 1):
+                if self.stopping():
+                    incomplete = True
+                    break
                 seed = int(defn.get("seed_base", 2000)) + trial_no - 1
                 # D12 (v0.8.5): experiments go through the SAME authoritative
                 # validation path as every competition — no alternate route
@@ -92,13 +97,13 @@ class ExperimentRunner:
                 runner = MatchRunner(match_id, self.db, broadcast=self.broadcast,
                                      turn_delay_ms=int(defn.get("turn_delay_ms", 0)),
                                      prompt_max_chars=self.prompt_max_chars)
-                res = runner.start()
+                res = self.start_match(runner)
                 if res.get("error"):
                     trials.append({"arm": arm["label"], "trial": trial_no,
                                    "match_id": match_id, "error": res["error"]})
                     continue
                 deadline = _time.monotonic() + max_wait_per_match
-                while _time.monotonic() < deadline:
+                while not self.stopping() and _time.monotonic() < deadline:
                     m = self.db.get_match(match_id)
                     if m["status"] in ("completed", "terminated"):
                         break

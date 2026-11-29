@@ -1889,8 +1889,9 @@ def _exp_action(ctx, rest, query, body):
         raise ApiError(404, "experiment not found")
     action = rest[1] if len(rest) > 1 else "run"
     if action == "run":
-        runner = ExperimentRunner(ctx.db, ctx.hub.broadcast)
-        result = runner.run(rest[0])
+        runner = ExperimentRunner(ctx.db, ctx.hub.broadcast, start_match=ctx.start_research_match,
+                                  stopping=ctx.shutting_down.is_set)
+        result = ctx.run_research(('experiment', rest[0]), lambda: runner.run(rest[0]))
         if result.get("error"):
             raise ApiError(400, result["error"])
         return 200, result
@@ -1958,8 +1959,9 @@ def _camp_action(ctx, rest, query, body):
     from .campaigns import CampaignRunner
     action = rest[1] if len(rest) > 1 else "run-next"
     if action == "run-next":
-        runner = CampaignRunner(ctx.db, ctx.hub.broadcast)
-        result = runner.run_next_round(rest[0])
+        runner = CampaignRunner(ctx.db, ctx.hub.broadcast, start_match=ctx.start_research_match,
+                                stopping=ctx.shutting_down.is_set)
+        result = ctx.run_research(('campaign', rest[0]), lambda: runner.run_next_round(rest[0]))
         if result.get("error") and "campaign" not in result:
             raise ApiError(400, result["error"])
         return 200, result

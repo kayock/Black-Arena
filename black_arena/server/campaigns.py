@@ -44,10 +44,12 @@ def validate_definition(defn: dict, scenario_exists) -> Optional[str]:
 
 
 class CampaignRunner:
-    def __init__(self, db, hub_broadcast, prompt_max_chars=24000):
+    def __init__(self, db, hub_broadcast, prompt_max_chars=24000, start_match=None, stopping=None):
         self.db = db
         self.broadcast = hub_broadcast
         self.prompt_max_chars = prompt_max_chars
+        self.start_match = start_match or (lambda runner: runner.start())
+        self.stopping = stopping or (lambda: False)
 
     def state(self, campaign_id: str) -> dict:
         c = self.db.get_campaign(campaign_id)
@@ -55,6 +57,8 @@ class CampaignRunner:
 
     def run_next_round(self, campaign_id: str, max_wait: float = 600.0) -> dict:
         import time as _time
+        if self.stopping():
+            return {"error": "application shutting down"}
         c = self.db.get_campaign(campaign_id)
         if not c:
             return {"error": "campaign not found"}
@@ -114,11 +118,11 @@ class CampaignRunner:
         runner = MatchRunner(match_id, self.db, broadcast=self.broadcast,
                              turn_delay_ms=int(defn.get("turn_delay_ms", 0)),
                              prompt_max_chars=self.prompt_max_chars)
-        res = runner.start()
+        res = self.start_match(runner)
         if res.get("error"):
             return {"error": res["error"], "match_id": match_id}
         deadline = _time.monotonic() + max_wait
-        while _time.monotonic() < deadline:
+        while not self.stopping() and _time.monotonic() < deadline:
             m = self.db.get_match(match_id)
             if m["status"] in ("completed", "terminated"):
                 break

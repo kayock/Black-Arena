@@ -176,7 +176,9 @@ def _serve_owned(args, d):
         # Process exit closes them; a forced stop cannot promise persistence.
         active_writers = [r for r in ctx.runners.values() if r._thread and r._thread.is_alive()]
         active_tournaments = [w for w in ctx.tournament_workers.values() if w.thread and w.thread.is_alive()]
-        if not active_writers and not active_tournaments:
+        with ctx.research_lock:
+            active_research = bool(ctx.research_active)
+        if not active_writers and not active_tournaments and not active_research:
             ctx.db.close()
         else:
             print("[black-arena] writers still active; recovery may be required", flush=True)
