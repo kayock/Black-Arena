@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.4 — Post-release reliability and integrity audit
+
+- D21–D26: enforce exclusive data-directory server ownership and health PID checks; validate endpoint discovery and Ollama response shapes; distinguish advertised model IDs from unverified manual entries; reject contradictory roster sources, preserve resolved rematches, recheck participant configuration at startup, and avoid ambiguous season selection.
+- D27–D28: stop incomplete experiment scheduling, exclude unfinished trials from completed statistics, register research match runners centrally, reject duplicate research execution, preserve campaign reputation before inference and during replay, recover existing campaign rounds and atomically commit completed checkpoints with their history.
+- D29: validate complete inbound HTTP bodies, bound upload duration independently of inference, sanitize unexpected errors, and clean up SSE subscriptions after response-header disconnects.
+- Audit baseline commit `7c97a02bd94f311a04793782f9c4f849dbfbbdf1` passed 409 Python tests with one genuine-inference acceptance test skipped, and Chromium CI passed (run 46215991436). Release workflow independently qualifies the final archive; these baseline results are not a claim of genuine local inference or final package verification.
+
 ## v1.0.3 — Process safety and inference configuration integrity
 
 - Validate Linux process ownership before trusting PID files or signaling a server; refuse uncertain ownership.

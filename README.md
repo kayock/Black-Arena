@@ -1,4 +1,4 @@
-# Black Arena v1.0.0 — Reliable Release
+# Black Arena v1.0.4 — Reliability and Integrity
 
 **v1.0.0** completes the five-milestone reliability program: repaired
 reliability and integrity (M1, audit findings D1–D20 reconciled), operator
@@ -17,20 +17,19 @@ Black Arena is an extensible research environment where independently operating 
 - Observation and scoring are independent of the competing agents (the **Witness**).
 - Local-first, offline-capable, zero third-party runtime dependencies.
 
-## Current development status (v1.0.0)
+## Current development status (v1.0.4)
 
 | Item | Status |
 | --- | --- |
-| Version | **Black Arena v1.0.0 — Reliable Release** |
-| Automated backend suites | all green — see `verify/` and `docs/RELEASE_VERIFICATION.md` (per-suite counts recorded there) |
+| Version | **Black Arena v1.0.4 — Reliability and Integrity** |
+| Automated backend suites | Audit baseline: 409 passed, 1 skipped; [CI evidence](https://github.com/kayock/Black-Arena/actions/runs/46215991436). Release archive is independently qualified by CI. |
 | Integrity suite | green, including fingerprint-sensitivity tests |
 | Real-browser E2E (Playwright) | machine-generated results in `verify/e2e_v100_results.json` — Connection Center, Quick Match (fixture-labeled), preflight enforcement, tournaments, spectator + commentary, SSE restart/replay, rematch, Trophy Room + seasons, restart persistence |
 | Tournaments | deterministic brackets, background progression, resumable, authoritative winners |
 | Seasons | organizational periods with derived standings; never touch scoring or validation |
-| Stable release | **v1.0.0** (this tree) |
+| Release qualification | v1.0.4 publication requires successful Python, browser and extracted-package CI. See GitHub Releases for published artifacts. |
 
-Fixture/mock executions are labeled FIXTURE everywhere they appear and never
-count toward careers, seasons standings or genuine research aggregates.
+Fixture/mock executions are labeled as fixtures and excluded from genuine inference career and season standings. Genuine local inference acceptance requires a configured live endpoint and was skipped in the audit CI. Research reports may include explicitly labeled fixture trials.
 
 Machine-specific endpoint URLs, credentials, databases, and runtime artifacts are **not** included in this repository.
 
