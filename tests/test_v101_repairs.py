@@ -46,6 +46,7 @@ def test_cancel_does_not_release_running_inference_slot():
     runner.state=None
     runner._stop=threading.Event(); runner._terminate=threading.Event()
     runner._workers_lock=threading.Lock(); runner._workers=[]; runner.request_timeout=10
+    runner._worker_prefix=f"inference-{id(runner):x}-"
     entered=threading.Event(); finish=threading.Event(); result=[]
     def complete(*a,**k):
         entered.set(); finish.wait(5); return {'text':'done'}

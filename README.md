@@ -22,14 +22,14 @@ Black Arena is an extensible research environment where independently operating 
 | Item | Status |
 | --- | --- |
 | Version | **Black Arena v1.0.4 — Reliability and Integrity** |
-| Automated backend suites | Audit baseline: 409 passed, 1 skipped; [CI evidence](https://github.com/kayock/Black-Arena/actions/runs/46215991436). Release archive is independently qualified by CI. |
+| Automated backend suites | Audit baseline: 415 passed, 1 skipped; [CI evidence](https://github.com/kayock/Black-Arena/actions/runs/46231434022). Final archive requires independent CI qualification. |
 | Integrity suite | green, including fingerprint-sensitivity tests |
 | Real-browser E2E (Playwright) | machine-generated results in `verify/e2e_v100_results.json` — Connection Center, Quick Match (fixture-labeled), preflight enforcement, tournaments, spectator + commentary, SSE restart/replay, rematch, Trophy Room + seasons, restart persistence |
 | Tournaments | deterministic brackets, background progression, resumable, authoritative winners |
 | Seasons | organizational periods with derived standings; never touch scoring or validation |
 | Release qualification | v1.0.4 publication requires successful Python, browser and extracted-package CI. See GitHub Releases for published artifacts. |
 
-Fixture/mock executions are labeled as fixtures and excluded from genuine inference career and season standings. Genuine local inference acceptance requires a configured live endpoint and was skipped in the audit CI. Research reports may include explicitly labeled fixture trials.
+Fixture/mock executions are labeled as fixtures and excluded from genuine inference career and season standings. Genuine local inference acceptance requires a configured live endpoint and was skipped in the audit CI. The earlier candidate at commit `236fc1e` passed a genuine local inference roundtrip on Portable; that result does not qualify the later source changes. Research reports may include explicitly labeled fixture trials.
 
 Machine-specific endpoint URLs, credentials, databases, and runtime artifacts are **not** included in this repository.
 

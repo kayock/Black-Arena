@@ -282,6 +282,39 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    def __init__(self, *args, **kwargs):
+        self._requests = set()
+        self._requests_changed = threading.Condition()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        # Register before ThreadingMixIn starts the worker, including the
+        # interval when a newly scheduled worker has not entered its handler.
+        with self._requests_changed:
+            self._requests.add(request)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_finished(request)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_finished(request)
+
+    def _request_finished(self, request):
+        with self._requests_changed:
+            self._requests.discard(request)
+            self._requests_changed.notify_all()
+
+    def wait_for_requests(self, timeout):
+        with self._requests_changed:
+            self._requests_changed.wait_for(lambda: not self._requests,
+                                            timeout=timeout)
+            return len(self._requests)
+
 
 def serve(ctx: AppContext, host: str, port: int) -> Server:
     handler = type("BoundHandler", (Handler,), {"ctx": ctx})

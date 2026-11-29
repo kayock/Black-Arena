@@ -96,45 +96,36 @@ def _serve_owned(args, d):
         threading.Thread(target=_do_shutdown, daemon=True).start()
 
     def _do_shutdown():
-        import time as _t
         ctx.shutting_down.set()
-        with ctx.tournament_lock:
-            tournaments = list(ctx.tournament_workers.values())
-            for worker in tournaments:
-                worker.stop()
-        runners = []
-        with ctx.runner_lock:
-            runners = list(ctx.runners.values())
-        report = []
-        for r in runners:
-            try:
-                report.append(r.shutdown_drain(timeout=5.0))
-            except Exception:
-                pass
-        for worker in tournaments:
-            if worker.thread and worker.thread.is_alive():
-                worker.thread.join(timeout=5.0)
-        if report:
-            print(f"[black-arena] drained {len(report)} match runner(s)",
-                  flush=True)
-        stuck = sum(1 for r in report if r.get("abandoned_threads"))
-        if stuck:
-            print(f"[black-arena] {stuck} inference call(s) still running — "
-                  "recoverable state persisted; abandoned on exit", flush=True)
-        # bounded wait for in-flight request handlers before the main
-        # thread closes the database (writers must finish first)
-        deadline = _t.monotonic() + 3.0
-        while _t.monotonic() < deadline:
-            busy = [t for t in threading.enumerate()
-                    if t is not threading.current_thread() and t.is_alive()
-                    and t.name.startswith("Thread-")]
-            if not busy:
-                break
-            _t.sleep(0.1)
         try:
-            httpd.shutdown()           # serve_forever returns → finally
-        except Exception:
-            pass
+            with ctx.tournament_lock:
+                tournaments = list(ctx.tournament_workers.values())
+            for worker in tournaments:
+                try:
+                    worker.stop()
+                except Exception as exc:
+                    print(f"[black-arena] tournament stop failed: {exc}", flush=True)
+            with ctx.runner_lock:
+                runners = list(ctx.runners.values())
+            report = []
+            for r in runners:
+                try:
+                    report.append(r.shutdown_drain(timeout=5.0))
+                except Exception as exc:
+                    print(f"[black-arena] runner drain failed: {exc}", flush=True)
+            for worker in tournaments:
+                if worker.thread and worker.thread.is_alive():
+                    worker.thread.join(timeout=5.0)
+            stopped = sum(1 for r in report if r.get("thread_stopped"))
+            print(f"[black-arena] stopped {stopped}/{len(runners)} match runner(s)",
+                  flush=True)
+            stuck = sum(r.get("abandoned_threads", 0) for r in report)
+            if stuck:
+                print(f"[black-arena] {stuck} inference worker(s) still running",
+                      flush=True)
+        finally:
+            # Always release serve_forever, even if a drain fails.
+            httpd.shutdown()
 
     ctx, _ = build_context(args)
     try:
@@ -174,11 +165,15 @@ def _serve_owned(args, d):
             pass
         # Do not close handles beneath a writer that did not drain in time.
         # Process exit closes them; a forced stop cannot promise persistence.
-        active_writers = [r for r in ctx.runners.values() if r._thread and r._thread.is_alive()]
-        active_tournaments = [w for w in ctx.tournament_workers.values() if w.thread and w.thread.is_alive()]
+        # The accept loop has exited; no new request workers can be registered.
+        active_requests = httpd.wait_for_requests(timeout=3.0)
+        with ctx.runner_lock:
+            active_writers = [r for r in ctx.runners.values() if r._thread and r._thread.is_alive()]
+        with ctx.tournament_lock:
+            active_tournaments = [w for w in ctx.tournament_workers.values() if w.thread and w.thread.is_alive()]
         with ctx.research_lock:
             active_research = bool(ctx.research_active)
-        if not active_writers and not active_tournaments and not active_research:
+        if not active_writers and not active_tournaments and not active_research and not active_requests:
             ctx.db.close()
         else:
             print("[black-arena] writers still active; recovery may be required", flush=True)
