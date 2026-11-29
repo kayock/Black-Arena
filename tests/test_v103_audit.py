@@ -99,3 +99,56 @@ def test_discovery_verification_does_not_claim_real_inference(models, verified):
     check = next(c for c in checks if "verified" in c)
     assert check["verified"] is verified
     assert "not independently verified" in check["detail"] if verified else "manual identifier unverified" in check["detail"]
+
+
+def test_research_match_registry_and_shutdown_gate():
+    from black_arena.server.http import AppContext
+    ctx = AppContext(Mock(), "", Mock(), "fixture")
+    runner = Mock()
+    runner.match_id = "match-a"
+    runner.start.return_value = {"ok": True}
+    assert ctx.start_research_match(runner) == {"ok": True}
+    assert ctx.runner("match-a") is runner
+    rival = Mock()
+    rival.match_id = "match-a"
+    assert "error" in ctx.start_research_match(rival)
+    rival.start.assert_not_called()
+    ctx.shutting_down.set()
+    rival.match_id = "match-b"
+    assert "error" in ctx.start_research_match(rival)
+    assert ctx.runner("match-b") is None
+    rival.start.assert_not_called()
+
+
+def test_duplicate_research_execution_and_exception_cleanup():
+    from black_arena.server.http import AppContext
+    from black_arena.server.api import ApiError
+    ctx = AppContext(Mock(), "", Mock(), "fixture")
+    key = ("experiment", "e")
+    duplicate = Mock()
+    def active():
+        with pytest.raises(ApiError) as exc:
+            ctx.run_research(key, duplicate)
+        assert exc.value.status == 409
+        raise RuntimeError("fixture failure")
+    with pytest.raises(RuntimeError, match="fixture failure"):
+        ctx.run_research(key, active)
+    duplicate.assert_not_called()
+    assert not ctx.research_active
+    assert ctx.run_research(key, lambda: "recovered") == "recovered"
+    ctx.shutting_down.set()
+    with pytest.raises(ApiError) as exc:
+        ctx.run_research(key, duplicate)
+    assert exc.value.status == 503
+    duplicate.assert_not_called()
+
+
+def test_sse_header_disconnect_unsubscribes():
+    from black_arena.server.http import Handler
+    handler = object.__new__(Handler)
+    handler.ctx = Mock()
+    subscription = handler.ctx.hub.subscribe.return_value
+    handler.send_response = Mock(side_effect=BrokenPipeError)
+    handler._serve_sse("match_id=m")
+    handler.ctx.hub.unsubscribe.assert_called_once_with(subscription)
+    assert handler.close_connection is True
