@@ -49,3 +49,42 @@ def test_preflight_binds_registered_participant():
     second = validate_competition_config(db, body)
     assert second["ready"], second["checks"]
     assert first["fingerprint"] != second["fingerprint"]
+
+
+@pytest.mark.parametrize("status", ["created", "interrupted"])
+@pytest.mark.parametrize("changed", ["contact_url", "capabilities", "deleted"])
+def test_start_refuses_participant_registration_drift(status, changed):
+    from unittest.mock import patch
+    from black_arena.server.conductor import MatchRunner
+    original = registration()
+    current = deepcopy(original)
+    if changed == "deleted":
+        current = None
+    elif changed == "contact_url":
+        current[changed] = "http://127.0.0.1:12346"
+    else:
+        current[changed] = {"inference_source": "fixture"}
+    db = Mock()
+    agent = {"id": "a", "participant_id": "p"}
+    db.get_match.return_value = {
+        "id": "m", "status": status, "scenario_id": "s", "seed": 42,
+        "roster": {"purple": {"agents": [agent]}},
+        "config": {"validated_config": {"scenario_id": "s", "seed": 42,
+                   "roster": {"purple": [{**agent,
+                       "participant_hash": participant_config_hash(original)}]}}},
+    }
+    db.get_scenario.return_value = {"definition": {"id": "s"}}
+    db.get_participant.return_value = current
+    with patch("black_arena.server.conductor.get_scheduler"), \
+         patch("black_arena.server.conductor.resolve_effective_scenario",
+               return_value={"id": "s", "seed": 42}), \
+         patch("black_arena.server.conductor.validate_scenario",
+               side_effect=lambda doc: doc), \
+         patch("black_arena.server.conductor.WitnessRecorder") as recorder:
+        runner = MatchRunner("m", db)
+        result = runner.start()
+    assert "configuration integrity failure" in result["error"]
+    assert "purple" in result["error"]
+    assert runner._thread is None
+    recorder.assert_not_called()
+    db.update_match.assert_not_called()
