@@ -66,7 +66,7 @@ def current_season_id(db) -> str:
     if selected and not selected.get("ends_at"):
         return cur
     open_seasons = [s for s in db.list_seasons() if not s.get("ends_at")]
-    return open_seasons[-1]["id"] if open_seasons else ""
+    return open_seasons[0]["id"] if len(open_seasons) == 1 else ""
 
 
 def stamp_season(db, row: dict) -> dict:
@@ -94,7 +94,8 @@ def _season_match_stats(db, sid: str) -> dict:
 def _season_tournament_stats(db, sid: str) -> dict:
     ts = [t for t in db.list_tournaments() if t.get("season_id") == sid]
     return {"total": len(ts),
-            "completed": sum(1 for t in ts if t.get("status") in ("done", "partial"))}
+            "completed": sum(1 for t in ts if t.get("status") == "done"),
+            "partial": sum(1 for t in ts if t.get("status") == "partial")}
 
 
 def _season_matches(db, sid):

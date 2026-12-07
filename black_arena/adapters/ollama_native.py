@@ -14,12 +14,20 @@ class OllamaAdapter(ModelAdapter):
     def discover(self, endpoint: dict) -> list:
         data = http_json(join_url(self._base(endpoint), "/api/tags"),
                          timeout=endpoint.get("params", {}).get("timeout", 15) or 15)
-        models = data.get("models") or []
+        if not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            raise AdapterError("Ollama discovery response lacks a model list", kind="bad_response")
+        models = data["models"]
         out = []
         for m in models:
+            if not isinstance(m, dict):
+                raise AdapterError("invalid Ollama model entry", kind="bad_response")
             name = m.get("name") or m.get("model") or ""
+            if not isinstance(name, str) or not name.strip():
+                raise AdapterError("invalid Ollama model identifier", kind="bad_response")
             if name:
                 detail = m.get("details") or {}
+                if not isinstance(detail, dict):
+                    raise AdapterError("invalid Ollama model details", kind="bad_response")
                 out.append({"id": name, "label": name,
                             "size": m.get("size"),
                             "params": detail.get("parameter_size"),
@@ -50,11 +58,21 @@ class OllamaAdapter(ModelAdapter):
             body["think"] = bool(params["thinking"]) and params["thinking"] not in ("off", "false")
         data = http_json(join_url(self._base(endpoint), "/api/chat"), method="POST",
                          body=body, timeout=tmo)
-        msg = data.get("message") or {}
-        usage = {
-            "prompt_tokens": int(data.get("prompt_eval_count", 0) or 0),
-            "completion_tokens": int(data.get("eval_count", 0) or 0),
-        }
+        if not isinstance(data, dict) or not isinstance(data.get("message"), dict):
+            raise AdapterError("invalid Ollama completion message", kind="bad_response")
+        msg = data["message"]
+        for field in ("content", "thinking"):
+            if msg.get(field) is not None and not isinstance(msg[field], str):
+                raise AdapterError(f"invalid Ollama message {field}", kind="bad_response")
+        def count(field):
+            value = data.get(field)
+            if value is None:
+                return 0
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise AdapterError(f"invalid Ollama token count: {field}", kind="bad_response")
+            return value
+        usage = {"prompt_tokens": count("prompt_eval_count"),
+                 "completion_tokens": count("eval_count")}
         usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
         return {
             "text": msg.get("content", "") or "",

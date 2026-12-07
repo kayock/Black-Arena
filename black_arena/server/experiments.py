@@ -47,10 +47,12 @@ def validate_definition(defn: dict) -> Optional[str]:
 class ExperimentRunner:
     """Executes trial matches sequentially and aggregates results."""
 
-    def __init__(self, db, hub_broadcast, prompt_max_chars=24000):
+    def __init__(self, db, hub_broadcast, prompt_max_chars=24000, start_match=None, stopping=None):
         self.db = db
         self.broadcast = hub_broadcast
         self.prompt_max_chars = prompt_max_chars
+        self.start_match = start_match or (lambda runner: runner.start())
+        self.stopping = stopping or (lambda: False)
 
     def run(self, experiment_id: str, max_wait_per_match: float = 600.0) -> dict:
         exp = self.db.get_experiment(experiment_id)
@@ -66,9 +68,13 @@ class ExperimentRunner:
         self.db.upsert_experiment({"id": experiment_id, "name": exp["name"],
                                    "definition": defn, "status": "running"})
         trials = []
+        incomplete = False
         import time as _time
         for arm in defn["arms"]:
             for trial_no in range(1, int(defn.get("trials_per_arm", 1)) + 1):
+                if self.stopping():
+                    incomplete = True
+                    break
                 seed = int(defn.get("seed_base", 2000)) + trial_no - 1
                 # D12 (v0.8.5): experiments go through the SAME authoritative
                 # validation path as every competition — no alternate route
@@ -91,25 +97,35 @@ class ExperimentRunner:
                 runner = MatchRunner(match_id, self.db, broadcast=self.broadcast,
                                      turn_delay_ms=int(defn.get("turn_delay_ms", 0)),
                                      prompt_max_chars=self.prompt_max_chars)
-                self.db.runners_registry = getattr(self.db, "runners_registry", {})
-                res = runner.start()
+                res = self.start_match(runner)
                 if res.get("error"):
                     trials.append({"arm": arm["label"], "trial": trial_no,
                                    "match_id": match_id, "error": res["error"]})
                     continue
-                deadline = _time.time() + max_wait_per_match
-                while _time.time() < deadline:
+                deadline = _time.monotonic() + max_wait_per_match
+                while not self.stopping() and _time.monotonic() < deadline:
                     m = self.db.get_match(match_id)
                     if m["status"] in ("completed", "terminated"):
                         break
                     _time.sleep(0.1)
                 m = self.db.get_match(match_id)
+                if m["status"] not in ("completed", "terminated"):
+                    runner.shutdown_drain()
+                    m = self.db.get_match(match_id)
+                    trials.append({"arm": arm["label"], "trial": trial_no,
+                                   "match_id": match_id, "status": m["status"],
+                                   "error": "trial wait expired; remaining trials not started",
+                                   "incomplete": True})
+                    incomplete = True
+                    break
                 scores = self.db.get_scores(match_id)
                 events = self.db.get_events(match_id)
                 trials.append(self._summarize_trial(arm["label"], trial_no, match_id, m, scores, events))
+            if incomplete:
+                break
         report = self._aggregate(defn, trials)
         self.db.upsert_experiment({"id": experiment_id, "name": exp["name"],
-                                   "definition": defn, "status": "done",
+                                   "definition": defn, "status": "partial" if incomplete or any(t.get("error") or t.get("status") != "completed" for t in trials) else "done",
                                    "report": report})
         return {"experiment_id": experiment_id, "report": report}
 
@@ -143,12 +159,13 @@ class ExperimentRunner:
             arms.setdefault(t["arm"], []).append(t)
         arm_reports = []
         for label, ts in arms.items():
-            wins = sum(1 for t in ts if t.get("winner"))
-            totals = [v for t in ts for v in (t.get("team_totals") or {}).values()]
-            captures = [m.get("captures") or 0 for t in ts for m in (t.get("agent_metrics") or {}).values()]
-            false_claims = [m.get("false_claims") or 0 for t in ts for m in (t.get("agent_metrics") or {}).values()]
-            invalid = [m.get("invalid_actions") or 0 for t in ts for m in (t.get("agent_metrics") or {}).values()]
-            tokens = [m.get("tokens_used") or 0 for t in ts for m in (t.get("agent_metrics") or {}).values()]
+            completed = [t for t in ts if t.get("status") == "completed" and not t.get("incomplete") and not t.get("error")]
+            wins = sum(1 for t in completed if t.get("winner"))
+            totals = [v for t in completed for v in (t.get("team_totals") or {}).values()]
+            captures = [m.get("captures") or 0 for t in completed for m in (t.get("agent_metrics") or {}).values()]
+            false_claims = [m.get("false_claims") or 0 for t in completed for m in (t.get("agent_metrics") or {}).values()]
+            invalid = [m.get("invalid_actions") or 0 for t in completed for m in (t.get("agent_metrics") or {}).values()]
+            tokens = [m.get("tokens_used") or 0 for t in completed for m in (t.get("agent_metrics") or {}).values()]
             errors = sum((t.get("failures") or {}).get("model_errors", 0) for t in ts)
             rejected = sum((t.get("failures") or {}).get("rejected_actions", 0) for t in ts)
             susp = sum((t.get("failures") or {}).get("suspensions", 0) for t in ts)

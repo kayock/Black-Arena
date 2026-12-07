@@ -87,6 +87,7 @@ def _or400(fn):
 @route("GET", "health", 0)
 def _health(ctx, rest, query, body):
     return 200, {"ok": True, "version": ctx.version,
+                 "pid": __import__("os").getpid(),
                  "uptime_s": round(__import__("time").time() - ctx.started_at, 1),
                  "sse_clients": ctx.hub.subscriber_count()}
 
@@ -740,7 +741,9 @@ def _match_rematch(ctx, rest, query, body):
     if m["status"] not in ("completed", "terminated", "failed", "cancelled"):
         raise ApiError(400, "only finished matches can be rematched "
                             f"(current status: {m['status']})")
-    roster = m.get("roster") or {}
+    # Reuse the resolved competitors, not mutable saved-roster references.
+    roster = {team: {k: v for k, v in side.items() if k != "roster_id"}
+              for team, side in (m.get("roster") or {}).items()}
     cfg = m.get("config") or {}
     body_new = {
         "scenario_id": m["scenario_id"],
@@ -1886,8 +1889,9 @@ def _exp_action(ctx, rest, query, body):
         raise ApiError(404, "experiment not found")
     action = rest[1] if len(rest) > 1 else "run"
     if action == "run":
-        runner = ExperimentRunner(ctx.db, ctx.hub.broadcast)
-        result = runner.run(rest[0])
+        runner = ExperimentRunner(ctx.db, ctx.hub.broadcast, start_match=ctx.start_research_match,
+                                  stopping=ctx.shutting_down.is_set)
+        result = ctx.run_research(('experiment', rest[0]), lambda: runner.run(rest[0]))
         if result.get("error"):
             raise ApiError(400, result["error"])
         return 200, result
@@ -1955,8 +1959,9 @@ def _camp_action(ctx, rest, query, body):
     from .campaigns import CampaignRunner
     action = rest[1] if len(rest) > 1 else "run-next"
     if action == "run-next":
-        runner = CampaignRunner(ctx.db, ctx.hub.broadcast)
-        result = runner.run_next_round(rest[0])
+        runner = CampaignRunner(ctx.db, ctx.hub.broadcast, start_match=ctx.start_research_match,
+                                stopping=ctx.shutting_down.is_set)
+        result = ctx.run_research(('campaign', rest[0]), lambda: runner.run_next_round(rest[0]))
         if result.get("error") and "campaign" not in result:
             raise ApiError(400, result["error"])
         return 200, result
@@ -2755,20 +2760,26 @@ def _match_classification(ctx, mid):
             roster = json.loads(roster or "{}")
         except Exception:
             roster = {}
-    # rebuild bindings enough for classification
-    bindings = {}
-    for team, side in (roster or {}).items():
-        for a in (side.get("agents") or []):
-            ep = ctx.db.get_endpoint(a.get("endpoint_id") or "") \
-                if a.get("endpoint_id") else None
-            bindings[a.get("id")] = {
-                "endpoint_id": a.get("endpoint_id"),
-                "endpoint_kind": "human" if a.get("human") else
-                ("mock" if ep and (ep.get("fixture") or ep.get("kind") == "mock")
-                 else (ep or {}).get("kind") or ""),
-                "participant_id": a.get("participant_id")}
-    prov = classify_execution(bindings, ctx.db)
     events = ctx.db.get_events(mid)
+    # Historical provenance must survive endpoint edits and deletion.
+    from .career import recorded_execution
+    prov = recorded_execution(events)
+    source = "witness"
+    if prov is None:
+        source = "current_configuration_fallback"
+        # rebuild bindings enough for classification
+        bindings = {}
+        for team, side in (roster or {}).items():
+            for a in (side.get("agents") or []):
+                ep = ctx.db.get_endpoint(a.get("endpoint_id") or "") \
+                    if a.get("endpoint_id") else None
+                bindings[a.get("id")] = {
+                    "endpoint_id": a.get("endpoint_id"),
+                    "endpoint_kind": "human" if a.get("human") else
+                    ("mock" if ep and (ep.get("fixture") or ep.get("kind") == "mock")
+                     else (ep or {}).get("kind") or ""),
+                    "participant_id": a.get("participant_id")}
+        prov = classify_execution(bindings, ctx.db)
     ev = {"model_requests": sum(1 for e in events if e["type"] == "model_request"),
           "model_responses": sum(1 for e in events if e["type"] == "model_response"),
           "model_errors": sum(1 for e in events if e["type"] == "model_error"),
@@ -2789,6 +2800,7 @@ def _match_classification(ctx, mid):
             cfg = {}
     return {"match_id": mid, "classification": prov["classification"],
             "verification": prov["verification"], "agents": prov["agents"],
+            "classification_source": source,
             "note": prov["note"], "evidence": ev,
             # v0.8.3: configuration-integrity chain — requested vs validated vs
             # actual, plus both seed values (requested and engine-effective)

@@ -5,6 +5,7 @@ the adapter/API plumbing end-to-end; real-inference acceptance tests are listed
 separately and skipped unless BLACK_ARENA_LIVE_ENDPOINT is configured.
 """
 
+from contextlib import ExitStack
 import json
 import threading
 import time
@@ -141,33 +142,60 @@ class SlowHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    do_GET = do_POST
+    def do_GET(self):
+        if self.path.rstrip('/').endswith('/models'):
+            body = json.dumps({'data': [{'id': 'm'}]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_error(404)
 
 
 def _make_server(handler, models=None, scripts=None):
     srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    srv.models = models
-    srv.scripts = scripts or {}
-    srv.cursors = {}
-    t = threading.Thread(target=srv.serve_forever, daemon=True)
-    t.start()
+    try:
+        srv.models = models
+        srv.scripts = scripts or {}
+        srv.cursors = {}
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+    except BaseException:
+        srv.server_close()
+        raise
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def _close_server(server):
+    try:
+        server.shutdown()
+    finally:
+        server.server_close()
 
 
 class FakeInferenceWorld:
     """Context manager bundling: good OpenAI fixture, ollama fixture, broken, slow."""
 
     def __enter__(self):
-        self.openai, self.openai_url = _make_server(FakeOpenAIHandler)
-        self.ollama, self.ollama_url = _make_server(FakeOllamaHandler)
-        self.broken, self.broken_url = _make_server(BrokenHandler)
-        self.slow, self.slow_url = _make_server(SlowHandler)
+        # Register each server as soon as it starts. A failed later bind or
+        # thread start must not leave the earlier test listeners alive.
+        with ExitStack() as stack:
+            for name, handler in (("openai", FakeOpenAIHandler),
+                                  ("ollama", FakeOllamaHandler),
+                                  ("broken", BrokenHandler),
+                                  ("slow", SlowHandler)):
+                server, url = _make_server(handler)
+                stack.callback(_close_server, server)
+                setattr(self, name, server)
+                setattr(self, name + "_url", url)
+            self._cleanup = stack.pop_all()
         return self
 
     def __exit__(self, *a):
-        for s in (self.openai, self.ollama, self.broken, self.slow):
-            s.shutdown()
-            s.server_close()
+        # ExitStack runs every callback even if an earlier close raises.
+        self._cleanup.close()
 
     def script(self, model, responses):
         self.openai.scripts[model] = list(responses)

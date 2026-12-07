@@ -46,6 +46,7 @@ def test_cancel_does_not_release_running_inference_slot():
     runner.state=None
     runner._stop=threading.Event(); runner._terminate=threading.Event()
     runner._workers_lock=threading.Lock(); runner._workers=[]; runner.request_timeout=10
+    runner._worker_prefix=f"inference-{id(runner):x}-"
     entered=threading.Event(); finish=threading.Event(); result=[]
     def complete(*a,**k):
         entered.set(); finish.wait(5); return {'text':'done'}
@@ -76,7 +77,7 @@ def match(mid, season='', fixture=False, both=False):
 
 def test_selfplay_and_season_statistics():
     rows=[match('a','s',both=True),match('b','other'),match('c','s',fixture=True)]
-    db=SimpleNamespace(list_matches=lambda:rows,get_season=lambda s:{'id':s},get_endpoint=lambda i:None)
+    db=SimpleNamespace(list_matches=lambda:rows,get_season=lambda s:{'id':s},get_endpoint=lambda i:None,get_events=lambda _:[])
     m=next(r for r in model_careers(db) if r['model']=='m')
     assert (m['matches'],m['self_play'],m['wins'],m['losses'])==(2,1,1,0)
     assert career_filtered_by_season(db,'s')[0]['self_play']==1

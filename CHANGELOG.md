@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.0.4 — Post-release reliability and integrity audit
+
+- D21–D26: enforce exclusive data-directory server ownership and health PID checks; validate endpoint discovery and Ollama response shapes; distinguish advertised model IDs from unverified manual entries; reject contradictory roster sources, preserve resolved rematches, recheck participant configuration at startup, and avoid ambiguous season selection.
+- D27–D28: stop incomplete experiment scheduling, exclude unfinished trials from completed statistics, register research match runners centrally, reject duplicate research execution, preserve campaign reputation before inference and during replay, recover existing campaign rounds and atomically commit completed checkpoints with their history.
+- D29: validate complete inbound HTTP bodies, bound upload duration independently of inference, sanitize unexpected errors, and clean up SSE subscriptions after response-header disconnects.
+- Additional lifecycle repairs: exception-safe fixture startup and cleanup, match-specific inference worker draining and scheduler cleanup, explicit recovery and teardown checks, accurate shutdown reports, and server-owned HTTP request tracking before database closure.
+- Audit baseline commit `82142031df6ed9bc80e137bae7e89e5391e192a4` passed 415 Python tests with one genuine-inference acceptance test skipped, and Chromium CI passed (run 46231434022). An earlier candidate (`236fc1e`) passed local genuine inference and package qualification; those results do not cover subsequent repairs. The release workflow independently qualifies the final archive.
+
+## v1.0.3 — Process safety and inference configuration integrity
+
+- Validate Linux process ownership before trusting PID files or signaling a server; refuse uncertain ownership.
+- Apply backend-specific thinking profiles, preserving explicit reasoning and chat template parameters. Generic compatible low reasoning is not guaranteed to disable reasoning.
+- Bind external participant registration metadata to preflight fingerprints without including credentials or transient heartbeat/status data.
+- Add 21 regression cases; report skipped test reasons in CI. The audit branch passed 372 Python tests (one skipped) and all 11 Chromium workflows using scripted inference fixtures. Real local inference is not independently verified.
+
+## v1.0.2 — Upgrade and competition reliability
+
+- Recover missing seasons tables in older and already-marked schema 9 databases via additive migration 10.
+- Discover exact model IDs in faction dropdowns, auto-select a sole advertised model, and clear stale selections on endpoint changes.
+- Reject stale preflight responses and configuration drift; open the exact successfully started match.
+- Repair recursive arena mouse handlers and tournament competitor removal.
+- Add upgrade lifecycle tests and Chromium CI, including model discovery. The repair branch and merge pull request passed all three Python jobs and all 11 browser workflows using scripted inference fixtures. Real local model inference remains unverified.
+
 ## v1.0.1 — Independent repairs
 
 See `REPAIR_REPORT.md` for the changes, validation evidence and remaining limitations.

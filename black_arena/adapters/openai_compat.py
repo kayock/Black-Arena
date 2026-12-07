@@ -44,17 +44,23 @@ class OpenAICompatAdapter(ModelAdapter):
     def discover(self, endpoint: dict) -> list:
         data = http_json(self._models_url(endpoint), headers=self._headers(endpoint),
                          timeout=endpoint.get("params", {}).get("timeout", 15) or 15)
-        models = data.get("data") or data.get("models") or []
+        if not isinstance(data, dict):
+            raise AdapterError("model discovery response must be an object", kind="bad_response")
+        models = data.get("data", data.get("models"))
+        if not isinstance(models, list):
+            raise AdapterError("model discovery response lacks a model list", kind="bad_response")
         out = []
         for m in models:
-            if isinstance(m, str):
+            if isinstance(m, str) and m.strip():
                 out.append({"id": m, "label": m})
             elif isinstance(m, dict):
                 mid = m.get("id") or m.get("name") or ""
-                if mid:
+                if isinstance(mid, str) and mid.strip():
                     out.append({"id": mid,
                                 "label": m.get("owned_by") and f"{mid} ({m.get('owned_by')})" or mid,
                                 "context": m.get("context_window") or m.get("max_model_len") or None})
+        if models and len(out) != len(models):
+            raise AdapterError("invalid model discovery entry", kind="bad_response")
         return out
 
     def test(self, endpoint: dict) -> dict:
@@ -83,9 +89,21 @@ class OpenAICompatAdapter(ModelAdapter):
             if legacy is not None and "max_tokens" not in passthrough:
                 passthrough["max_tokens"] = legacy
         payload.update(passthrough)
-        if params.get("thinking") is not None and "reasoning_effort" not in passthrough:
-            # generic thinking toggle: mapped to reasoning_effort for compat servers
-            payload["reasoning_effort"] = "low" if params["thinking"] in (False, "off") else "medium"
+        if params.get("thinking") is not None:
+            mode = "off" if params["thinking"] in (False, "off") else "on"
+            mapping = profile_for(self.kind).get("thinking", {}).get(mode, {})
+            for key, value in mapping.items():
+                # Explicit backend controls always win. Preserve unrelated
+                # chat template arguments when applying the generic toggle.
+                if key == "chat_template_kwargs":
+                    if "reasoning_effort" in passthrough:
+                        continue
+                    explicit = payload.get(key, {})
+                    if not isinstance(explicit, dict):
+                        raise AdapterError("chat_template_kwargs must be an object", kind="config")
+                    payload[key] = {**value, **explicit}
+                elif key not in payload and "chat_template_kwargs" not in passthrough:
+                    payload[key] = value
         return payload
 
     def complete(self, endpoint: dict, model: str, messages: list,
@@ -220,13 +238,18 @@ class LlamaCppAdapter(OpenAICompatAdapter):
     def _native_complete(self, endpoint: dict, model: str, messages: list,
                          params: dict, timeout: float) -> dict:
         base = normalize_base(endpoint.get("base_url", ""))
+        if base.endswith("/v1"):
+            base = base[:-3]
         prompt = "\n".join([f"{m.get('role','user')}: {m.get('content','')}" for m in messages])
         prompt += "\nassistant:"
         body = {"prompt": prompt, "stream": False}
         for key in ("temperature", "top_p", "top_k", "n_predict", "repeat_penalty", "seed"):
             if params.get(key) is not None:
                 body[key] = params[key]
+        if "n_predict" not in body and params.get("max_tokens") is not None:
+            body["n_predict"] = params["max_tokens"]
         data = http_json(join_url(base, "/completion"), method="POST", body=body,
+                         headers=self._headers(endpoint),
                          timeout=float(params.get("timeout") or timeout))
         usage = data.get("tokens_evaluated", 0), data.get("tokens_predicted", 0)
         return {

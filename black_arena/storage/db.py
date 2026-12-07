@@ -950,6 +950,35 @@ class Database:
             data["summary"] = json.dumps(data["summary"], ensure_ascii=False)
         self._upsert("campaign_rounds", data)
 
+    def commit_campaign_round(self, campaign_id, expected_round, state, status, match_id, summary):
+        """Commit checkpoint and round history together, with a round-number guard."""
+        if not self._lock.acquire(timeout=30.0):
+            raise sqlite3.OperationalError("database write lock unavailable")
+        try:
+            conn = self._wconn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute("SELECT current_round FROM campaigns WHERE id=?", (campaign_id,)).fetchone()
+                if row is None or row[0] != expected_round:
+                    raise ValueError("campaign checkpoint changed")
+                match = conn.execute("SELECT status FROM matches WHERE id=?", (match_id,)).fetchone()
+                if match is None or match[0] != "completed":
+                    raise ValueError("campaign match is not completed")
+                n = expected_round + 1
+                if conn.execute("SELECT 1 FROM campaign_rounds WHERE campaign_id=? AND round_no=?", (campaign_id, n)).fetchone():
+                    raise ValueError("campaign round already recorded")
+                conn.execute("INSERT INTO campaign_rounds(id,campaign_id,round_no,match_id,summary,created_at) VALUES(?,?,?,?,?,?)",
+                             (f"{campaign_id}:round:{n}", campaign_id, n, match_id,
+                              json.dumps(summary, ensure_ascii=False), now_iso()))
+                conn.execute("UPDATE campaigns SET state=?, status=?, current_round=?, updated_at=? WHERE id=?",
+                             (json.dumps(state, ensure_ascii=False), status, n, now_iso(), campaign_id))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+        finally:
+            self._lock.release()
+
     def list_campaign_rounds(self, cid):
         rows = self.query("SELECT * FROM campaign_rounds WHERE campaign_id=? ORDER BY round_no", (cid,))
         out = []

@@ -68,6 +68,14 @@ def verify_log(db, match_id: str) -> dict:
             "verdict": "log intact" if ok else "hash mismatch — match voided"}
 
 
+def apply_campaign_reputation(state, config):
+    """Apply the persisted initial trust values identically in live and replay."""
+    reputation = (config or {}).get("campaign_reputation") or {}
+    for agent in state.agents.values():
+        if agent.team in reputation:
+            agent.trust = float(reputation[agent.team])
+
+
 def replay_match(db, match_id: str, include_states: bool = True) -> dict:
     """Reconstruct the recorded arena state by re-applying accepted actions.
 
@@ -104,6 +112,7 @@ def replay_match(db, match_id: str, include_states: bool = True) -> dict:
     from ..engine.scenario import resolve_effective_scenario, validate_scenario
     doc = validate_scenario(resolve_effective_scenario(doc, match.get("roster") or {}))
     state = build_initial_state(doc, match_id)
+    apply_campaign_reputation(state, mcfg)
     state.phase = "running"
 
     events = db.get_events(match_id)

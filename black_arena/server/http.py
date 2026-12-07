@@ -4,6 +4,8 @@ import json
 import os
 import re
 import threading
+import time
+import socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import ThreadingMixIn
 
@@ -23,6 +25,7 @@ CONTENT_TYPES = {
 }
 
 MAX_BODY = 8 * 1024 * 1024
+REQUEST_BODY_TIMEOUT = 60.0  # inbound upload only; not an inference deadline
 
 
 class AppContext:
@@ -34,9 +37,33 @@ class AppContext:
         self.runners = {}          # match_id -> MatchRunner
         self.started_at = __import__("time").time()
         self.runner_lock = threading.Lock()
+        self.research_lock = threading.Lock()
+        self.research_active = set()
         self.tournament_lock = threading.Lock()
         self.tournament_workers = {}
         self.shutting_down = threading.Event()
+
+    def start_research_match(self, runner):
+        with self.runner_lock:
+            if self.shutting_down.is_set():
+                return {"error": "application shutting down"}
+            if runner.match_id in self.runners:
+                return {"error": "match already has a runner"}
+            self.runners[runner.match_id] = runner
+            return runner.start()
+
+    def run_research(self, key, callback):
+        with self.research_lock:
+            if self.shutting_down.is_set():
+                raise ApiError(503, "application shutting down")
+            if key in self.research_active:
+                raise ApiError(409, "research execution already active")
+            self.research_active.add(key)
+        try:
+            return callback()
+        finally:
+            with self.research_lock:
+                self.research_active.discard(key)
 
     def runner(self, match_id):
         with self.runner_lock:
@@ -62,16 +89,49 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_body(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_BODY:
-            raise ApiError(413, "request body too large")
-        raw = self.rfile.read(length) if length else b""
-        if not raw:
-            return {}
         try:
-            return json.loads(raw.decode("utf-8"))
-        except json.JSONDecodeError as e:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            self.close_connection = True
+            raise ApiError(400, "invalid Content-Length")
+        if length < 0:
+            self.close_connection = True
+            raise ApiError(400, "invalid Content-Length")
+        if length > MAX_BODY:
+            self.close_connection = True
+            raise ApiError(413, "request body too large")
+        if self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            raise ApiError(400, "unsupported Transfer-Encoding")
+        if not length:
+            return {}
+        deadline = time.monotonic() + REQUEST_BODY_TIMEOUT
+        previous_timeout = self.connection.gettimeout()
+        chunks = bytearray()
+        try:
+            while len(chunks) < length:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout("request upload deadline")
+                self.connection.settimeout(remaining)
+                chunk = self.rfile.read1(min(65536, length - len(chunks)))
+                if not chunk:
+                    self.close_connection = True
+                    raise ApiError(400, "incomplete request body")
+                chunks.extend(chunk)
+        except (socket.timeout, TimeoutError):
+            self.close_connection = True
+            raise ApiError(408, "request body upload timed out")
+        finally:
+            self.connection.settimeout(previous_timeout)
+        raw = bytes(chunks)
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as e:
             raise ApiError(400, f"invalid JSON body: {e}")
+        if not isinstance(obj, dict):
+            raise ApiError(400, "JSON body must be an object")
+        return obj
 
     # ------------------------------------------------------------ methods
     def do_GET(self):
@@ -126,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
             import traceback
             traceback.print_exc()
             try:
-                self._send_json(500, {"error": f"internal error: {e.__class__.__name__}: {e}"})
+                self._send_json(500, {"error": "internal server error; see server log"})
             except Exception:
                 pass
 
@@ -144,13 +204,13 @@ class Handler(BaseHTTPRequestHandler):
             since = 0
         sub = self.ctx.hub.subscribe(match_id=match_id,
                                      since_seq=since if since else None)
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "keep-alive")
-        self.send_header("X-Accel-Buffering", "no")
-        self.end_headers()
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
             if match_id:
                 try:
                     rows = self.ctx.db.get_events(match_id, since_seq=max(0, since))
@@ -172,7 +232,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(chunk)
                 self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+            self.close_connection = True
         finally:
             self.ctx.hub.unsubscribe(sub)
 
@@ -221,6 +281,39 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+
+    def __init__(self, *args, **kwargs):
+        self._requests = set()
+        self._requests_changed = threading.Condition()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        # Register before ThreadingMixIn starts the worker, including the
+        # interval when a newly scheduled worker has not entered its handler.
+        with self._requests_changed:
+            self._requests.add(request)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._request_finished(request)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_finished(request)
+
+    def _request_finished(self, request):
+        with self._requests_changed:
+            self._requests.discard(request)
+            self._requests_changed.notify_all()
+
+    def wait_for_requests(self, timeout):
+        with self._requests_changed:
+            self._requests_changed.wait_for(lambda: not self._requests,
+                                            timeout=timeout)
+            return len(self._requests)
 
 
 def serve(ctx: AppContext, host: str, port: int) -> Server:

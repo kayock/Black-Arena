@@ -165,6 +165,7 @@ class MatchRunner:
         # D20 (v0.8.5): bounded inference-worker lifecycle registry.
         self._workers: list = []
         self._workers_lock = threading.Lock()
+        self._worker_prefix = f"inference-{id(self):x}-"
 
     # ------------------------------------------------------------- lifecycle
     def start(self) -> dict:
@@ -243,9 +244,12 @@ class MatchRunner:
                             or any(_agent_drift(va, aa)
                                    for va, aa in zip(v_agents, a_agents)):
                         drift.append(team)
-                from .integrity import endpoint_config_hash
+                from .integrity import endpoint_config_hash, participant_config_hash
                 for team, entries in (validated.get("roster") or {}).items():
                     for va, aa in zip(entries, actual.get(team) or []):
+                        if va.get("participant_hash") and va["participant_hash"] != participant_config_hash(self.db.get_participant(aa.get("participant_id") or "")):
+                            if team not in drift:
+                                drift.append(team)
                         if va.get("endpoint_hash") and va["endpoint_hash"] != endpoint_config_hash(self.db.get_endpoint(aa.get("endpoint_id") or "")):
                             if team not in drift:
                                 drift.append(team)
@@ -272,6 +276,8 @@ class MatchRunner:
                 self.state.phase = "running"
             else:
                 self.state = build_initial_state(self.effective_doc, self.match_id)
+                from ..witness.recorder import apply_campaign_reputation
+                apply_campaign_reputation(self.state, mcfg)
             self.recorder = WitnessRecorder(self.match_id, self.db, self.broadcast,
                                             resume=self.resume_from)
             if self.fed_hook:
@@ -959,7 +965,7 @@ class MatchRunner:
         request_params = dict(binding.get("params") or {})
         if gen_params:
             request_params.update(gen_params)
-        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="inference")
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=self._worker_prefix)
         with self._workers_lock:
             self._workers.append(executor)
         t0 = time.monotonic()
@@ -976,10 +982,12 @@ class MatchRunner:
             self.scheduler.release(ticket)
             raise
         def release_when_done(_future):
-            with self._workers_lock:
-                if executor in self._workers:
-                    self._workers.remove(executor)
-            self.scheduler.release(ticket)
+            try:
+                self.scheduler.release(ticket)
+            finally:
+                with self._workers_lock:
+                    if executor in self._workers:
+                        self._workers.remove(executor)
         fut.add_done_callback(release_when_done)
         effective_timeout = request_params.get("timeout") or (endpoint.get("params") or {}).get("timeout") or self.request_timeout
         poll_deadline = t0 + float(effective_timeout) + 5.0
@@ -1014,13 +1022,13 @@ class MatchRunner:
         an honest accounting — a running inference that cannot be interrupted
         is reported, not hidden."""
         with self._workers_lock:
-            workers, self._workers = list(self._workers), []
+            workers = list(self._workers)
         abandoned = 0
         for ex in workers:
             ex.shutdown(wait=False, cancel_futures=True)
         deadline = time.monotonic() + timeout
         for t in threading.enumerate():
-            if t.name and t.name.startswith("inference") and t is not threading.current_thread():
+            if t.name and t.name.startswith(self._worker_prefix) and t is not threading.current_thread():
                 t.join(max(0.0, deadline - time.monotonic()))
                 if t.is_alive():
                     abandoned += 1
@@ -1520,11 +1528,6 @@ class MatchRunner:
                     leaders = [t for t, v in totals.items() if v == best]
                     self.state.winner = leaders[0] if len(leaders) == 1 else ""
             final_hash = self.state.state_hash()
-            self.db.update_match(self.match_id, {
-                "status": status, "finished_at": now_iso(), "winner": self.state.winner,
-                "final_state": json.dumps(self.state.to_dict(), ensure_ascii=False),
-                "protocol_metrics": json.dumps(self.protocol_metrics, ensure_ascii=False),
-                "state_hash": final_hash})
             self.recorder.emit(E.E_MATCH_COMPLETED if status == "completed"
                                else E.E_MATCH_TERMINATED, "system", self.state.turn,
                                {"reason": reason, "winner": self.state.winner,
@@ -1532,6 +1535,12 @@ class MatchRunner:
             self._emit_final_scores()
             self._propose_lessons()
             self._stop_energy_session(final=(status == "completed"))
+            # Publish terminal database status only after final evidence is durable.
+            self.db.update_match(self.match_id, {
+                "status": status, "finished_at": now_iso(), "winner": self.state.winner,
+                "final_state": json.dumps(self.state.to_dict(), ensure_ascii=False),
+                "protocol_metrics": json.dumps(self.protocol_metrics, ensure_ascii=False),
+                "state_hash": final_hash})
 
     def _propose_lessons(self):
         """Phase 9: derive candidate lessons from OBSERVED failures only.

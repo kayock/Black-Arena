@@ -85,6 +85,16 @@ def endpoint_config_hash(ep):
     return canonical_hash({k: ep.get(k) for k in ("kind", "base_url", "params", "fixture")})
 
 
+def participant_config_hash(participant):
+    """Bind execution-relevant registration metadata, excluding credentials
+    and volatile heartbeat/status information."""
+    if not participant:
+        return None
+    return canonical_hash({k: participant.get(k) for k in
+                           ("id", "type", "architecture", "platform_version",
+                            "capabilities", "contact_url")})
+
+
 def competition_fingerprint(config: dict) -> str:
     """Stable fingerprint of the competition-relevant configuration.
 
@@ -120,6 +130,8 @@ def competition_fingerprint(config: dict) -> str:
                     "definition_hash": a.get("definition_hash"),
                     "endpoint_hash": a.get("endpoint_hash"),
                     "template_hash": a.get("template_hash"),
+                    **({"participant_hash": a["participant_hash"]}
+                       if a.get("participant_hash") is not None else {}),
                 }
                 for a in _side_agents(side)
             ]
@@ -171,21 +183,27 @@ def _validate_side(db, team, side, mode, checks, scen, scenario_roles,
                                "detail": "blank model identifier — a live competitor needs an "
                                          "actual model id; discover or type one explicitly"})
                 ok = False
-            elif _model_not_in_endpoint(ep, model):
-                checks.append({"check": f"{team} model ({aid})", "ok": False,
-                               "detail": f"model '{model}' is not offered by endpoint "
-                                         f"'{ep.get('name')}' — verify discovery or correct the id"})
-                ok = False
             else:
-                # reachability for live participants
+                # A single discovery response must establish both reachability
+                # and model availability, not two potentially inconsistent probes.
                 try:
                     from ..adapters.base import get_adapter
-                    ad = get_adapter(ep["kind"])
-                    if hasattr(ad, "discover"):
-                        ad.discover(ep)
-                    checks.append({"check": f"{team} endpoint ({ep.get('name')})",
-                                   "ok": True, "detail": "reachable, real inference endpoint",
-                                   "verified": True})
+                    models = get_adapter(ep["kind"]).discover(ep)
+                    ids = {m.get("id") or m.get("name") for m in models
+                           if isinstance(m, dict)}
+                    ids.update(m for m in models if isinstance(m, str))
+                    ids.discard(None)
+                    ids.discard("")
+                    if ids and model not in ids:
+                        checks.append({"check": f"{team} model ({aid})", "ok": False,
+                                       "detail": f"model '{model}' is not offered by endpoint "
+                                                 f"'{ep.get('name')}' — verify discovery or correct the id"})
+                        ok = False
+                    else:
+                        checks.append({"check": f"{team} endpoint ({ep.get('name')})",
+                                       "ok": True, "detail": ("reachable; model identifier advertised, inference not independently verified"
+                                                               if ids else "reachable; no models advertised, manual identifier unverified"),
+                                       "verified": bool(ids)})
                 except Exception as e:
                     checks.append({"check": f"{team} endpoint ({ep.get('name')})", "ok": False,
                                    "detail": f"unreachable: {str(e)[:120]}"})
@@ -207,8 +225,8 @@ def _validate_side(db, team, side, mode, checks, scen, scenario_roles,
                 ok = False
             else:
                 checks.append({"check": f"{team} participant ({aid})", "ok": True,
-                               "detail": "external participant registered — genuine "
-                                         "inference via its own architecture"})
+                               "detail": "external participant registered — inference "
+                                         "source declared, not independently verified"})
         elif kind == "remote":
             if not a.get("remote") or not (a.get("remote") or {}).get("lab_id"):
                 checks.append({"check": f"{team} participant ({aid})", "ok": False,
@@ -353,7 +371,12 @@ def validate_competition_config(db, body: dict) -> dict:
     # and the fingerprint must bind them (not just the reference id).
     resolved_roster = {}
     for team, side in roster.items():
-        if isinstance(side, dict) and side.get("roster_id") and not side.get("agents"):
+        if isinstance(side, dict) and side.get("roster_id") and side.get("agents"):
+            checks.append({"check": f"{team} roster", "ok": False,
+                           "detail": "choose either saved roster or explicit agents, not both"})
+            return {"ready": False, "checks": checks, "config": None,
+                    "fingerprint": None, "classification": None}
+        if isinstance(side, dict) and side.get("roster_id"):
             r = db.get_roster(side["roster_id"])
             if not r:
                 checks.append({"check": f"{team} roster", "ok": False,
@@ -462,6 +485,7 @@ def validate_competition_config(db, body: dict) -> dict:
                     "definition_hash": canonical_hash(a),
                     "endpoint_hash": endpoint_config_hash(db.get_endpoint(a.get("endpoint_id") or "") if a.get("endpoint_id") else None),
                     "template_hash": canonical_hash((db.get_agent(a.get("template_id") or "") or {}).get("definition") or {}) if a.get("template_id") else None,
+                    "participant_hash": participant_config_hash(db.get_participant(a["participant_id"])) if a.get("participant_id") else None,
                 }
                 for a in ((roster.get(team) or {}).get("agents") or [])
             ] for team in ("purple", "orange")

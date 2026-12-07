@@ -44,10 +44,12 @@ def validate_definition(defn: dict, scenario_exists) -> Optional[str]:
 
 
 class CampaignRunner:
-    def __init__(self, db, hub_broadcast, prompt_max_chars=24000):
+    def __init__(self, db, hub_broadcast, prompt_max_chars=24000, start_match=None, stopping=None):
         self.db = db
         self.broadcast = hub_broadcast
         self.prompt_max_chars = prompt_max_chars
+        self.start_match = start_match or (lambda runner: runner.start())
+        self.stopping = stopping or (lambda: False)
 
     def state(self, campaign_id: str) -> dict:
         c = self.db.get_campaign(campaign_id)
@@ -55,6 +57,8 @@ class CampaignRunner:
 
     def run_next_round(self, campaign_id: str, max_wait: float = 600.0) -> dict:
         import time as _time
+        if self.stopping():
+            return {"error": "application shutting down"}
         c = self.db.get_campaign(campaign_id)
         if not c:
             return {"error": "campaign not found"}
@@ -83,50 +87,74 @@ class CampaignRunner:
         carry = defn.get("carry") or {}
         roster = json.loads(json.dumps(defn["sides"]))
         for team, side in roster.items():
+            if side.get("roster_id") and not side.get("agents"):
+                saved = self.db.get_roster(side["roster_id"])
+                if not saved:
+                    return {"error": "campaign roster no longer exists"}
+                side["agents"] = json.loads(json.dumps(saved["definition"].get("agents") or []))
+                side.pop("roster_id")
             for ag in side.get("agents") or []:
                 budget = ag.setdefault("budget", {})
                 bonus = int(resources.get(team, 0))
                 if bonus:
                     budget["actions"] = int(budget.get("actions", 40)) + bonus
-        match_id = None
-        # D12 (v0.8.5): campaigns go through the SAME authoritative validation
-        # path as every competition — no alternate route around validation.
-        from .api import create_validated_competition
-        try:
-            match_row, _val = create_validated_competition(self.db, {
-                "scenario_id": defn["scenario_id"], "seed": seed,
-                "roster": roster,
-                "title": f"[campaign:{c['name']}] round {round_no}/{defn.get('rounds')}",
-                "kind": "campaign", "parent_match_id": campaign_id,
-                "config": {"campaign_id": campaign_id, "round": round_no},
-            }, require_operator_fingerprint=False)
-            match_id = match_row["id"]
-        except Exception as e:
-            return {"error": str(getattr(e, "message", e))[:300]}
-        runner = MatchRunner(match_id, self.db, broadcast=self.broadcast,
-                             turn_delay_ms=int(defn.get("turn_delay_ms", 0)),
-                             prompt_max_chars=self.prompt_max_chars)
-        # reputation carry: pre-seed trust for campaign roster agents
-        res = runner.start()
-        if res.get("error"):
-            return {"error": res["error"], "match_id": match_id}
-        for team, side in roster.items():
-            rep = float(reputation.get(team, 50.0))
-            for ag in side.get("agents") or []:
-                st_agent = runner.state.agents.get(ag.get("id") or "")
-                if st_agent:
-                    st_agent.trust = rep
-        deadline = _time.time() + max_wait
-        while _time.time() < deadline:
+        # The match row itself is the durable round reservation, including if
+        # the process exits immediately after competition creation.
+        candidates = [m for m in self.db.list_matches()
+                      if m.get("kind") == "campaign" and
+                      m.get("parent_match_id") == campaign_id and
+                      (m.get("config") or {}).get("round") == round_no]
+        if len(candidates) > 1:
+            return {"error": "multiple matches for this campaign round; refusing ambiguous recovery"}
+        if candidates:
+            match_id = candidates[0]["id"]
+        else:
+            # D12 (v0.8.5): campaigns go through the SAME authoritative validation
+            # path as every competition — no alternate route around validation.
+            from .api import create_validated_competition
+            try:
+                match_row, _val = create_validated_competition(self.db, {
+                    "scenario_id": defn["scenario_id"], "seed": seed,
+                    "roster": roster,
+                    "title": f"[campaign:{c['name']}] round {round_no}/{defn.get('rounds')}",
+                    "kind": "campaign", "parent_match_id": campaign_id,
+                    "config": {"campaign_id": campaign_id, "round": round_no,
+                               "campaign_reputation": {team: float(reputation.get(team, 50.0))
+                                                       for team in roster} if carry.get("reputation", True) else {}},
+                }, require_operator_fingerprint=False)
+                match_id = match_row["id"]
+            except Exception as e:
+                return {"error": str(getattr(e, "message", e))[:300]}
+
+        m = self.db.get_match(match_id)
+        runner = None
+        if m["status"] in ("created", "ready", "interrupted"):
+            runner = MatchRunner(match_id, self.db, broadcast=self.broadcast,
+                                 turn_delay_ms=int(defn.get("turn_delay_ms", 0)),
+                                 prompt_max_chars=self.prompt_max_chars)
+            res = self.start_match(runner)
+            if res.get("error"):
+                return {"error": res["error"], "match_id": match_id}
+        deadline = _time.monotonic() + max_wait
+        while not self.stopping() and _time.monotonic() < deadline:
             m = self.db.get_match(match_id)
-            if m["status"] in ("completed", "terminated"):
+            if m["status"] not in ("running", "paused"):
                 break
             _time.sleep(0.1)
         m = self.db.get_match(match_id)
-        report = runner.score_now() if runner.state else {}
+        if m["status"] != "completed":
+            if runner is not None and m["status"] in ("running", "paused"):
+                runner.shutdown_drain()
+                m = self.db.get_match(match_id)
+            return {"error": "campaign round did not complete; checkpoint unchanged",
+                    "match_id": match_id, "status": m["status"]}
+        totals = {sc["subject"]: round(sum(v for v in (sc["weighted"] or {}).values()
+                                          if isinstance(v, (int, float))), 2)
+                  for sc in self.db.get_scores(match_id) if sc["kind"] == "team"}
+        if not totals:
+            return {"error": "completed round has no persisted team scores", "match_id": match_id}
 
         # update campaign state from this round's outcome
-        totals = {t: v.get("total") for t, v in (report.get("teams") or {}).items()}
         winner = m.get("winner", "")
         reputation = state.setdefault("reputation", {})
         resources = state.setdefault("resources", {})
@@ -147,14 +175,8 @@ class CampaignRunner:
             "round": round_no, "match_id": match_id, "winner": winner,
             "totals": totals, "status": m["status"]}]
         status = "running" if round_no < int(defn.get("rounds", 1)) else "done"
-        self.db.upsert_campaign({"id": campaign_id, "name": c["name"],
-                                 "scenario_id": c["scenario_id"], "mode": c["mode"],
-                                 "config": defn, "state": state, "status": status,
-                                 "current_round": round_no})
-        self.db.add_campaign_round({"id": new_id("crnd"), "campaign_id": campaign_id,
-                                    "round_no": round_no, "match_id": match_id,
-                                    "summary": {"winner": winner, "totals": totals,
-                                                "status": m["status"]}})
+        self.db.commit_campaign_round(campaign_id, round_no - 1, state, status, match_id,
+                                      {"winner": winner, "totals": totals, "status": m["status"]})
         return {"round": round_no, "match_id": match_id, "winner": winner,
                 "totals": totals, "campaign_status": status,
                 "checkpoint": state}
