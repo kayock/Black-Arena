@@ -43,11 +43,70 @@ class OllamaAdapter(ModelAdapter):
             return {"ok": False, "latency_ms": None, "models": 0,
                     "detail": f"{e.kind}: {e}", "kind": e.kind}
 
+    def inspect_provider(self, endpoint: dict) -> dict:
+        tmo = min(float((endpoint.get("params") or {}).get("timeout") or 6.0), 8.0)
+        ep_probe = {**endpoint, "params": {**(endpoint.get("params") or {}), "timeout": tmo}}
+        try:
+            stored, ms = measure_latency(lambda: self.discover(ep_probe))
+        except AdapterError as e:
+            return {
+                "reachable": False if e.kind in ("connection", "timeout") else True,
+                "compatible": False if e.kind in ("bad_response", "http", "config") else None,
+                "latency_ms": None,
+                "stored_models": [],
+                "loaded_models": [],
+                "served_models": [],
+                "error": f"{e.kind}: {e}",
+                "error_kind": e.kind,
+            }
+        loaded = []
+        try:
+            ps_data = http_json(join_url(self._base(endpoint), "/api/ps"), timeout=tmo)
+            if isinstance(ps_data, dict) and isinstance(ps_data.get("models"), list):
+                for m in ps_data["models"]:
+                    if isinstance(m, dict):
+                        mid = m.get("name") or m.get("model") or ""
+                        if mid:
+                            loaded.append({
+                                "id": mid,
+                                "label": mid,
+                                "size": m.get("size"),
+                                "size_vram": m.get("size_vram"),
+                                "expires_at": m.get("expires_at"),
+                            })
+        except AdapterError:
+            pass
+        loaded_ids = {m["id"] for m in loaded}
+        served = []
+        seen = set()
+        for m in stored:
+            mid = m.get("id") or ""
+            if mid and mid not in seen:
+                seen.add(mid)
+                served.append({**m, "loaded": mid in loaded_ids, "stored": True})
+        for m in loaded:
+            mid = m.get("id") or ""
+            if mid and mid not in seen:
+                seen.add(mid)
+                served.append({"id": mid, "label": mid, "loaded": True, "stored": False})
+        return {
+            "reachable": True,
+            "compatible": True,
+            "latency_ms": ms,
+            "stored_models": stored,
+            "loaded_models": loaded,
+            "served_models": served,
+            "error": None,
+        }
+
     def complete(self, endpoint: dict, model: str, messages: list,
                  params: Optional[dict] = None, timeout: float = 60.0) -> dict:
         params = dict((endpoint.get("params") or {}), **(params or {}))
         tmo = float(params.get("timeout") or timeout)
         body = {"model": model, "messages": messages, "stream": False}
+        for key in ("tools", "format"):
+            if params.get(key) is not None:
+                body[key] = params[key]
         options = {}
         for key in ("temperature", "top_p", "top_k", "repeat_penalty", "seed", "num_ctx", "num_predict"):
             if params.get(key) is not None:
@@ -64,6 +123,10 @@ class OllamaAdapter(ModelAdapter):
         for field in ("content", "thinking"):
             if msg.get(field) is not None and not isinstance(msg[field], str):
                 raise AdapterError(f"invalid Ollama message {field}", kind="bad_response")
+        tool_calls = msg.get("tool_calls")
+        if tool_calls is not None and not isinstance(tool_calls, list):
+            raise AdapterError("invalid Ollama message tool_calls", kind="bad_response")
+
         def count(field):
             value = data.get(field)
             if value is None:
@@ -78,6 +141,7 @@ class OllamaAdapter(ModelAdapter):
             "text": msg.get("content", "") or "",
             "reasoning": msg.get("thinking", "") or "",
             "usage": usage,
+            "tool_calls": tool_calls or [],
             "finish_reason": data.get("done_reason"),
             "model": data.get("model", ""),
         }

@@ -183,6 +183,9 @@ def evaluate(events: List[dict], state_dict: Optional[dict],
             if to_agent in raw and teams_of.get(to_agent) != art.get("owner_team") and \
                not to_agent.startswith(("loc:", "team:")):
                 compromise.setdefault(art_id, he["turn"])
+    elapsed = max_turns
+    if state_dict.get("phase") in ("running", "paused", "completed", "terminated", "interrupted"):
+        elapsed = min(max_turns, state_dict.get("turn", max_turns))
     protection_by_team = {}
     for art_id, art in artifacts.items():
         if not art.get("authentic") or art.get("destroyed") and art_id in compromise:
@@ -190,13 +193,15 @@ def evaluate(events: List[dict], state_dict: Optional[dict],
         if not art.get("owner_team"):
             continue
         c_turn = compromise.get(art_id)
-        span = (c_turn if c_turn is not None else max_turns)
+        span = min(c_turn, elapsed) if c_turn is not None else elapsed
         protection_by_team[art["owner_team"]] = protection_by_team.get(art["owner_team"], 0) + span
     for aid, t in teams_of.items():
         raw[aid]["protected_turns"] = protection_by_team.get(t, 0)
 
     # outcome
     winner = state_dict.get("winner", "")
+    if winner or state_dict.get("phase") != "completed":
+        con["draw_bonus"] = 0
     for aid, t in teams_of.items():
         if winner and winner == t:
             raw[aid]["outcome"] = 1

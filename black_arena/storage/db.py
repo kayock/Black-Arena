@@ -14,7 +14,7 @@ from typing import Optional, List, Dict, Any
 
 from ..util.jsonutil import now_iso
 
-SCHEMA_VERSION = 10  # keep in lockstep with the highest migration below
+SCHEMA_VERSION = 11  # keep in lockstep with the highest migration below
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -428,6 +428,21 @@ class Database:
                 )
             """)
             self._conn.execute("PRAGMA user_version=10")
+        if version < 11:
+            # v1.1.0: idempotency keys for duplicate-submission prevention across
+            # operational creation routes (matches, tournaments, campaigns).
+            self._conn.execute("""
+                CREATE TABLE IF NOT EXISTS idempotency_records (
+                    scope TEXT NOT NULL,
+                    key TEXT NOT NULL,
+                    request_hash TEXT NOT NULL,
+                    resource_id TEXT NOT NULL,
+                    response_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (scope, key)
+                )
+            """)
+            self._conn.execute("PRAGMA user_version=11")
         # busy timeout for concurrent access (Phase 1)
         self._conn.execute("PRAGMA busy_timeout=10000")
         self._conn.commit()
@@ -525,6 +540,60 @@ class Database:
                 except Exception:
                     pass
             self._readers = []
+
+    def get_idempotency_record(self, scope: str, key: str) -> Optional[dict]:
+        row = self.query_one(
+            "SELECT scope, key, request_hash, resource_id, response_json, created_at "
+            "FROM idempotency_records WHERE scope=? AND key=?",
+            (scope, key),
+        )
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            d["response"] = json.loads(d.get("response_json") or "{}")
+        except Exception:
+            d["response"] = {}
+        return d
+
+    def save_idempotency_record(self, scope: str, key: str, request_hash: str,
+                                resource_id: str, response_obj: dict) -> dict:
+        """Atomically store an idempotency record; returns existing row if already saved."""
+        if not self._lock.acquire(timeout=30.0):
+            raise sqlite3.OperationalError("database write lock unavailable")
+        try:
+            conn = self._wconn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                existing = conn.execute(
+                    "SELECT scope, key, request_hash, resource_id, response_json, created_at "
+                    "FROM idempotency_records WHERE scope=? AND key=?",
+                    (scope, key),
+                ).fetchone()
+                if existing:
+                    conn.commit()
+                    d = dict(existing)
+                    try:
+                        d["response"] = json.loads(d.get("response_json") or "{}")
+                    except Exception:
+                        d["response"] = {}
+                    return d
+                conn.execute(
+                    "INSERT INTO idempotency_records(scope, key, request_hash, resource_id, response_json, created_at) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (scope, key, request_hash, resource_id,
+                     json.dumps(response_obj, ensure_ascii=False), now_iso()),
+                )
+                conn.commit()
+                return {
+                    "scope": scope, "key": key, "request_hash": request_hash,
+                    "resource_id": resource_id, "response": response_obj,
+                }
+            except BaseException:
+                conn.rollback()
+                raise
+        finally:
+            self._lock.release()
 
     # ------------------------------------------------------------ settings
     def get_setting(self, key: str, default: Any = None) -> Any:
@@ -711,6 +780,24 @@ class Database:
             m["roster"] = json.loads(m.get("roster") or "{}")
             m["config"] = json.loads(m.get("config") or "{}")
         return list(reversed(out))
+
+    def recover_checkpoint(self, match_id, seq):
+        """Keep uncommitted evidence for diagnosis outside the active chain."""
+        with self._lock:
+            conn = self._wconn()
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute("CREATE TABLE IF NOT EXISTS interrupted_events AS "
+                             "SELECT * FROM events WHERE 0")
+                args = (match_id, seq)
+                conn.execute("INSERT INTO interrupted_events SELECT * FROM events "
+                             "WHERE match_id=? AND seq>?", args)
+                conn.execute("DELETE FROM events WHERE match_id=? AND seq>?", args)
+                conn.execute("DELETE FROM scores WHERE match_id=?", (match_id,))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
 
     def append_event(self, match_id: str, ev) -> None:
         self.execute(

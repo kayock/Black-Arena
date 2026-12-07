@@ -21,7 +21,7 @@ from ..engine.scenario import validate_scenario, ScenarioError
 from ..engine.state import ArenaState
 from ..witness.recorder import WitnessRecorder, verify_log, replay_match
 from ..witness.twinforge import plan_twin
-from ..util.jsonutil import new_id, now_iso, canonical_json
+from ..util.jsonutil import new_id, now_iso, canonical_json, canonical_hash
 
 
 class ApiError(Exception):
@@ -29,6 +29,80 @@ class ApiError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+def _parse_bool_param(val):
+    if val is None or val == "":
+        return None
+    s = str(val).strip().lower()
+    if s in ("1", "true", "yes"):
+        return True
+    if s in ("0", "false", "no"):
+        return False
+    raise ApiError(400, f"invalid boolean query parameter: {val!r}")
+
+
+def _paginate(items: list, query: dict, max_limit: int = 500):
+    total = len(items)
+    raw_lim = query.get("limit")
+    raw_off = query.get("offset")
+    has_lim = raw_lim is not None and str(raw_lim).strip() != ""
+    has_off = raw_off is not None and str(raw_off).strip() != ""
+    offset = 0
+    limit = None
+    if has_off:
+        try:
+            offset = int(str(raw_off).strip())
+        except ValueError:
+            raise ApiError(400, f"offset must be a non-negative integer, got {raw_off!r}")
+        if offset < 0:
+            raise ApiError(400, "offset must be >= 0")
+    if has_lim:
+        try:
+            limit = int(str(raw_lim).strip())
+        except ValueError:
+            raise ApiError(400, f"limit must be a positive integer, got {raw_lim!r}")
+        if limit < 1 or limit > max_limit:
+            raise ApiError(400, f"limit must be in [1, {max_limit}]")
+    sliced = items[offset:] if limit is None else items[offset:offset + limit]
+    return sliced, total, limit, offset
+
+
+def _extract_idempotency_key(query: dict, body: dict) -> str:
+    headers = (query or {}).get("_headers") or {}
+    raw = (headers.get("idempotency-key")
+           or headers.get("x-idempotency-key")
+           or (body or {}).get("idempotency_key")
+           or (body or {}).get("client_request_id")
+           or "")
+    return str(raw).strip()[:200]
+
+
+def _with_idempotency(ctx, scope: str, query: dict, body: dict, fn):
+    key = _extract_idempotency_key(query, body)
+    if not key:
+        return fn()
+    clean_body = {k: v for k, v in (body or {}).items()
+                  if k not in ("idempotency_key", "client_request_id")}
+    req_hash = canonical_hash({"scope": scope, "body": clean_body})
+    rec = ctx.db.get_idempotency_record(scope, key)
+    if rec:
+        if rec["request_hash"] != req_hash:
+            raise ApiError(409, f"idempotency key '{key}' already used with a different request payload")
+        return 200, {**rec["response"], "idempotent_replay": True}
+    status, resp = fn()
+    if 200 <= status < 300:
+        res_id = ""
+        for container_key in ("match", "tournament", "campaign"):
+            if isinstance(resp.get(container_key), dict) and resp[container_key].get("id"):
+                res_id = resp[container_key]["id"]
+                break
+        saved = ctx.db.save_idempotency_record(scope, key, req_hash, res_id, resp)
+        if saved["request_hash"] != req_hash:
+            raise ApiError(409, f"idempotency key '{key}' already used with a different request payload")
+        if res_id and saved.get("resource_id") and saved["resource_id"] != res_id:
+            return 200, {**saved["response"], "idempotent_replay": True}
+    return status, resp
 
 
 def dispatch(ctx, method: str, path: str, query: dict, body: dict) -> Tuple[int, dict]:
@@ -101,23 +175,357 @@ def _protocols_list(ctx, rest, query, body):
 
 @route("GET", "meta", 0)
 def _meta(ctx, rest, query, body):
+    from .tournament import SUPPORTED_FORMATS
+    from .integrity import EXECUTION_MODES, DEFAULT_BUDGET
     return 200, {
         "modes": modes.describe_modes(),
         "objective_types": modes.OBJECTIVE_TYPES,
         "verbs": ACT.list_verbs(),
         "endpoint_kinds": SUPPORTED_KINDS,
+        "execution_modes": list(EXECUTION_MODES),
+        "tournament_formats": SUPPORTED_FORMATS,
+        "max_turns_range": [1, 400],
+        "budget_defaults": DEFAULT_BUDGET,
         "version": ctx.version,
     }
 
 
+@route("GET", "capabilities", 0)
+def _capabilities(ctx, rest, query, body):
+    from .tournament import SUPPORTED_FORMATS
+    from .integrity import EXECUTION_MODES, DEFAULT_BUDGET
+    from ..agents.protocols import list_protocols
+    return 200, {
+        "name": "Kayock Black Arena",
+        "version": ctx.version,
+        "api_version": "1.1",
+        "execution_modes": list(EXECUTION_MODES),
+        "game_modes": modes.describe_modes(),
+        "objective_types": modes.OBJECTIVE_TYPES,
+        "endpoint_kinds": SUPPORTED_KINDS,
+        "tournament_formats": SUPPORTED_FORMATS,
+        "protocols": list_protocols(),
+        "competition_options": {
+            "max_turns_min": 1,
+            "max_turns_max": 400,
+            "default_budget": dict(DEFAULT_BUDGET),
+            "campaign_rounds_min": 1,
+            "campaign_rounds_max": 64,
+            "role_reversal_supported": True,
+            "energy_telemetry_supported": True,
+            "idempotency_headers": ["Idempotency-Key", "X-Idempotency-Key"],
+            "idempotency_body_fields": ["idempotency_key", "client_request_id"],
+        },
+        "capabilities": {
+            "discovery": True,
+            "provider_inspection": True,
+            "model_discovery": True,
+            "match_validate": True,
+            "match_preflight": True,
+            "match_create": True,
+            "match_start": True,
+            "match_pause": True,
+            "match_resume": True,
+            "match_cancel": True,
+            "match_terminate": True,
+            "match_progress": True,
+            "match_metrics": True,
+            "match_results": True,
+            "match_events": True,
+            "match_replay": True,
+            "match_verify": True,
+            "match_export": True,
+            "tournament_create": True,
+            "tournament_start": True,
+            "tournament_cancel": True,
+            "tournament_standings": True,
+            "tournament_export": True,
+            "campaign_create": True,
+            "campaign_start": True,
+            "campaign_run_next": True,
+            "campaign_pause": True,
+            "campaign_resume": True,
+            "campaign_cancel": True,
+            "campaign_export": True,
+            "idempotency_keys": True,
+            "native_filtering": True,
+        },
+        "unsupported_operations": [
+            {"operation": "remote_model_load_or_unload",
+             "reason": "Black Arena is strictly read-only toward model host lifecycle; it never starts, stops, loads, or switches host models"},
+            {"operation": "windows_service_control",
+             "reason": "Windows hosts are read-only and never mutated by Black Arena"},
+            {"operation": "tournament_pause_resume",
+             "reason": "tournaments support start and cancel; individual active tournament matches may be paused/resumed"},
+        ],
+    }
+
+
+@route("GET", "modes", 0)
+def _modes_list(ctx, rest, query, body):
+    return 200, {"modes": modes.describe_modes(),
+                 "objective_types": modes.OBJECTIVE_TYPES}
+
+
+@route("GET", "modes", 1)
+def _modes_get(ctx, rest, query, body):
+    for m in modes.describe_modes():
+        if m["id"] == rest[0]:
+            return 200, {"mode": m}
+    raise ApiError(404, f"mode '{rest[0]}' not found")
+
+
 # =================================================================== endpoints (model providers)
+
+def _configured_models_by_endpoint(db) -> dict:
+    """Collect configured model names referencing each endpoint from templates & rosters."""
+    by_ep = {}
+    for ag in db.list_agents():
+        d = ag.get("definition") or {}
+        eid = d.get("endpoint_id") or ""
+        model = (d.get("model") or "").strip()
+        if eid and model:
+            by_ep.setdefault(eid, set()).add(model)
+    for r in db.list_rosters():
+        d = r.get("definition") or {}
+        for ag in (d.get("agents") or []):
+            eid = ag.get("endpoint_id") or ""
+            model = (ag.get("model") or "").strip()
+            if eid and model:
+                by_ep.setdefault(eid, set()).add(model)
+    return {k: sorted(v) for k, v in by_ep.items()}
+
+
+def _model_entry_ids(entries: list) -> list:
+    out = []
+    for item in (entries or []):
+        mid = item.get("id") if isinstance(item, dict) else item
+        if isinstance(mid, str) and mid and mid not in out:
+            out.append(mid)
+    return out
+
+
+def _inspect_single_endpoint(ep: dict, configured_models: list) -> dict:
+    import time as _t
+    clean = _clean_ep(ep)
+    if not ep.get("enabled", 1):
+        return {
+            **clean,
+            "provider_id": ep["id"],
+            "reachable": False,
+            "compatible": False,
+            "latency_ms": None,
+            "detail": "endpoint disabled",
+            "stored_models": [],
+            "loaded_models": [],
+            "served_models": [],
+            "stored_model_ids": [],
+            "loaded_model_ids": [],
+            "available_models": [],
+            "configured_models": configured_models,
+        }
+    t0 = _t.time()
+    try:
+        ad = get_adapter(ep["kind"])
+        info = ad.inspect_provider(ep)
+        stored = info.get("stored_models") or []
+        loaded = info.get("loaded_models") or []
+        served = info.get("served_models") or []
+        stored_ids = _model_entry_ids(stored)
+        loaded_ids = _model_entry_ids(loaded)
+        avail_ids = _model_entry_ids(served) or sorted(set(stored_ids) | set(loaded_ids))
+        detail = info.get("error") or (
+            f"reachable; {len(avail_ids)} model(s)" if info.get("reachable") else "unreachable"
+        )
+        return {
+            **clean,
+            "provider_id": ep["id"],
+            "fixture": bool(ep.get("fixture") or ep.get("kind") == "mock"),
+            "configured_models": configured_models,
+            **info,
+            "stored_model_ids": stored_ids,
+            "loaded_model_ids": loaded_ids,
+            "available_models": avail_ids,
+            "detail": detail,
+            "probed_at_ms": round((_t.time() - t0) * 1000),
+        }
+    except Exception as exc:
+        return {
+            **clean,
+            "provider_id": ep["id"],
+            "fixture": bool(ep.get("fixture") or ep.get("kind") == "mock"),
+            "reachable": False,
+            "compatible": False,
+            "latency_ms": round((_t.time() - t0) * 1000, 1),
+            "detail": f"inspection error: {exc}",
+            "stored_models": [],
+            "loaded_models": [],
+            "served_models": [],
+            "stored_model_ids": [],
+            "loaded_model_ids": [],
+            "available_models": [],
+            "configured_models": configured_models,
+            "probed_at_ms": round((_t.time() - t0) * 1000),
+        }
+
+
+def _collect_provider_inspections(ctx, force_refresh: bool = False,
+                                  endpoint_id: str = "") -> list:
+    import threading
+    import time as _t
+    configured_map = _configured_models_by_endpoint(ctx.db)
+    if endpoint_id:
+        ep = ctx.db.get_endpoint(endpoint_id)
+        if not ep:
+            raise ApiError(404, "provider not found")
+        return [_inspect_single_endpoint(ep, configured_map.get(ep["id"], []))]
+
+    cache_key = "provider_inspect_cache"
+    cache = ctx.db.get_setting(cache_key, {}) or {}
+    now = _t.time()
+    if not force_refresh and cache.get("at") and now - cache["at"] < 10.0:
+        cached = cache.get("providers") or []
+        for item in cached:
+            item["configured_models"] = configured_map.get(item.get("provider_id", ""), [])
+        return cached
+
+    eps = ctx.db.list_endpoints()
+    results = [None] * len(eps)
+
+    def _run_probe(idx, ep):
+        results[idx] = _inspect_single_endpoint(ep, configured_map.get(ep["id"], []))
+
+    threads = [threading.Thread(target=_run_probe, args=(i, ep), daemon=True)
+               for i, ep in enumerate(eps)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=12.0)
+    out = [r for r in results if r is not None]
+    ctx.db.set_setting(cache_key, {"at": now, "providers": out})
+    return out
+
+
+@route("GET", "providers", 0)
+def _providers_list(ctx, rest, query, body):
+    refresh = _parse_bool_param(query.get("refresh")) or False
+    kind = (query.get("kind") or "").strip().lower()
+    only_enabled = _parse_bool_param(query.get("enabled"))
+    only_reachable = _parse_bool_param(query.get("reachable"))
+    include_fixture = _parse_bool_param(query.get("fixture"))
+    q = (query.get("q") or "").strip().lower()
+
+    items = _collect_provider_inspections(ctx, force_refresh=refresh)
+    if kind:
+        items = [p for p in items if (p.get("kind") or "").lower() == kind]
+    if only_enabled is not None:
+        items = [p for p in items if bool(p.get("enabled", 1)) == only_enabled]
+    if only_reachable is not None:
+        items = [p for p in items if bool(p.get("reachable")) == only_reachable]
+    if include_fixture is not None:
+        items = [p for p in items if bool(p.get("fixture")) == include_fixture]
+    if q:
+        items = [p for p in items if q in (p.get("name") or "").lower()
+                 or q in (p.get("id") or "").lower()
+                 or q in (p.get("base_url") or "").lower()]
+    page, total, limit, offset = _paginate(items, query)
+    return 200, {"providers": page, "total": total, "limit": limit, "offset": offset,
+                 "note": "stored_models, loaded_models, available_models, and configured_models are reported separately; Black Arena never loads or switches host models"}
+
+
+@route("GET", "providers", 1)
+def _providers_get(ctx, rest, query, body):
+    items = _collect_provider_inspections(ctx, force_refresh=True, endpoint_id=rest[0])
+    return 200, {"provider": items[0]}
+
+
+@route("GET", "models", 0)
+def _models_list(ctx, rest, query, body):
+    refresh = _parse_bool_param(query.get("refresh")) or False
+    provider_id = (query.get("provider_id") or "").strip()
+    kind = (query.get("kind") or "").strip().lower()
+    available_only = _parse_bool_param(query.get("available_only"))
+    loaded_only = _parse_bool_param(query.get("loaded_only"))
+    q = (query.get("q") or "").strip().lower()
+
+    providers = _collect_provider_inspections(
+        ctx, force_refresh=refresh, endpoint_id=provider_id if provider_id else ""
+    )
+    rows = []
+    for p in providers:
+        if kind and (p.get("kind") or "").lower() != kind:
+            continue
+        stored_set = set(p.get("stored_model_ids") or _model_entry_ids(p.get("stored_models") or []))
+        loaded_set = set(p.get("loaded_model_ids") or _model_entry_ids(p.get("loaded_models") or []))
+        avail_set = set(p.get("available_models") or _model_entry_ids(p.get("served_models") or []))
+        conf_set = set(p.get("configured_models") or [])
+        details_by_id = {}
+        for src_list in (p.get("stored_models") or [], p.get("loaded_models") or [], p.get("served_models") or []):
+            for item in src_list:
+                if isinstance(item, dict) and item.get("id"):
+                    prev = details_by_id.get(item["id"], {})
+                    details_by_id[item["id"]] = {**prev, **{k: v for k, v in item.items() if v is not None}}
+        all_names = sorted(stored_set | loaded_set | avail_set | conf_set)
+        for name in all_names:
+            det = details_by_id.get(name) or {}
+            is_avail = name in avail_set and bool(p.get("reachable")) and bool(p.get("enabled", 1))
+            is_loaded = name in loaded_set
+            if available_only and not is_avail:
+                continue
+            if loaded_only and not is_loaded:
+                continue
+            if q and q not in name.lower() and q not in (p.get("name") or "").lower():
+                continue
+            rows.append({
+                "model_id": name,
+                "provider_id": p["provider_id"],
+                "provider_name": p["name"],
+                "provider_kind": p["kind"],
+                "base_url": p.get("base_url") or "",
+                "stored": name in stored_set,
+                "loaded": is_loaded,
+                "available": is_avail,
+                "configured": name in conf_set,
+                "reachable": bool(p.get("reachable")),
+                "compatible": bool(p.get("compatible")),
+                "fixture": bool(p.get("fixture")),
+                "parameter_size": det.get("params") or det.get("parameter_size") or "",
+                "quantization": det.get("quantization") or "",
+                "size_bytes": det.get("size") or det.get("size_bytes"),
+                "context": det.get("context"),
+            })
+    page, total, limit, offset = _paginate(rows, query)
+    return 200, {
+        "models": page,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "providers_checked": len(providers),
+        "note": "distinguishes configured, stored, loaded, and reachable/available models without silent substitution",
+    }
+
 
 @route("GET", "endpoints", 0)
 def _ep_list(ctx, rest, query, body):
     eps = ctx.db.list_endpoints()
+    kind = (query.get("kind") or "").strip().lower()
+    enabled = _parse_bool_param(query.get("enabled"))
+    fixture = _parse_bool_param(query.get("fixture"))
+    q = (query.get("q") or "").strip().lower()
     for e in eps:
         e.pop("api_key", None)  # never echo secrets back
-    return 200, {"endpoints": eps}
+    if kind:
+        eps = [e for e in eps if (e.get("kind") or "").lower() == kind]
+    if enabled is not None:
+        eps = [e for e in eps if bool(e.get("enabled", 1)) == enabled]
+    if fixture is not None:
+        eps = [e for e in eps if bool(e.get("fixture")) == fixture]
+    if q:
+        eps = [e for e in eps if q in (e.get("name") or "").lower()
+               or q in (e.get("id") or "").lower()
+               or q in (e.get("base_url") or "").lower()]
+    page, total, limit, offset = _paginate(eps, query)
+    return 200, {"endpoints": page, "total": total, "limit": limit, "offset": offset}
 
 
 @route("POST", "endpoints", 0)
@@ -177,9 +585,15 @@ def _ep_models(ctx, rest, query, body):
     e = ctx.db.get_endpoint(rest[0])
     if not e:
         raise ApiError(404, "endpoint not found")
-    adapter = get_adapter(e["kind"])
-    models = adapter.discover(e)
-    return 200, {"models": models}
+    what = rest[1]
+    if what == "models":
+        adapter = get_adapter(e["kind"])
+        models = adapter.discover(e)
+        return 200, {"models": models}
+    if what == "inspect":
+        configured_map = _configured_models_by_endpoint(ctx.db)
+        return 200, {"inspection": _inspect_single_endpoint(e, configured_map.get(e["id"], []))}
+    raise ApiError(404, f"unknown endpoint resource '{what}'")
 
 
 @route("POST", "endpoints", 1)
@@ -272,7 +686,19 @@ def _roles_delete(ctx, rest, query, body):
 
 @route("GET", "agents", 0)
 def _agents_list(ctx, rest, query, body):
-    return 200, {"agents": ctx.db.list_agents()}
+    items = ctx.db.list_agents()
+    role_id = (query.get("role_id") or "").strip().lower()
+    builtin = _parse_bool_param(query.get("builtin"))
+    q = (query.get("q") or "").strip().lower()
+    if role_id:
+        items = [a for a in items if (a.get("role_id") or "").lower() == role_id]
+    if builtin is not None:
+        items = [a for a in items if bool(a.get("builtin")) == builtin]
+    if q:
+        items = [a for a in items if q in (a.get("name") or "").lower()
+                 or q in (a.get("id") or "").lower()]
+    page, total, limit, offset = _paginate(items, query)
+    return 200, {"agents": page, "total": total, "limit": limit, "offset": offset}
 
 
 @route("POST", "agents", 0)
@@ -379,7 +805,16 @@ def _teams_delete(ctx, rest, query, body):
 
 @route("GET", "rosters", 0)
 def _rosters_list(ctx, rest, query, body):
-    return 200, {"rosters": ctx.db.list_rosters()}
+    items = ctx.db.list_rosters()
+    team = (query.get("team") or "").strip().lower()
+    q = (query.get("q") or "").strip().lower()
+    if team:
+        items = [r for r in items if (r.get("team") or "").lower() == team]
+    if q:
+        items = [r for r in items if q in (r.get("name") or "").lower()
+                 or q in (r.get("id") or "").lower()]
+    page, total, limit, offset = _paginate(items, query)
+    return 200, {"rosters": page, "total": total, "limit": limit, "offset": offset}
 
 
 @route("POST", "rosters", 0)
@@ -421,9 +856,20 @@ def _rosters_delete(ctx, rest, query, body):
 @route("GET", "scenarios", 0)
 def _scen_list(ctx, rest, query, body):
     out = ctx.db.list_scenarios()
+    mode = (query.get("mode") or "").strip().lower()
+    builtin = _parse_bool_param(query.get("builtin"))
+    q = (query.get("q") or "").strip().lower()
     for s in out:
         s.pop("definition", None)  # list view stays light
-    return 200, {"scenarios": out}
+    if mode:
+        out = [s for s in out if (s.get("mode") or "").lower() == mode]
+    if builtin is not None:
+        out = [s for s in out if bool(s.get("builtin")) == builtin]
+    if q:
+        out = [s for s in out if q in (s.get("name") or "").lower()
+               or q in (s.get("id") or "").lower()]
+    page, total, limit, offset = _paginate(out, query)
+    return 200, {"scenarios": page, "total": total, "limit": limit, "offset": offset}
 
 
 @route("POST", "scenarios", 0)
@@ -569,11 +1015,61 @@ def _scen_import(ctx, rest, query, body):
 @route("GET", "matches", 0)
 def _match_list(ctx, rest, query, body):
     out = ctx.db.list_matches()
+    status_f = {s.strip().lower() for s in (query.get("status") or "").split(",") if s.strip()}
+    mode_f = (query.get("mode") or "").strip().lower()
+    scenario_f = (query.get("scenario_id") or "").strip()
+    kind_f = (query.get("kind") or "").strip().lower()
+    exec_f = (query.get("execution_mode") or "").strip().lower()
+    season_f = (query.get("season_id") or "").strip()
+    parent_f = (query.get("parent_match_id") or "").strip()
+    winner_f = (query.get("winner") or "").strip().lower()
+    q = (query.get("q") or "").strip().lower()
+
+    cleaned = []
     for m in out:
+        cfg = m.get("config") or {}
+        if isinstance(cfg, str):
+            try:
+                cfg = json.loads(cfg or "{}")
+            except Exception:
+                cfg = {}
+        exec_mode = (cfg.get("execution_mode") or "").lower()
+        max_turns_cfg = cfg.get("max_turns")
+        if max_turns_cfg is None and isinstance(cfg.get("scenario_snapshot"), dict):
+            max_turns_cfg = cfg["scenario_snapshot"].get("max_turns")
+
         m.pop("config", None)
         m.pop("roster", None)
         m.pop("final_state", None)
-    return 200, {"matches": out}
+        if exec_mode:
+            m["execution_mode"] = exec_mode
+        if max_turns_cfg is not None:
+            m["max_turns"] = max_turns_cfg
+
+        if status_f and (m.get("status") or "").lower() not in status_f:
+            continue
+        if mode_f and (m.get("mode") or "").lower() != mode_f:
+            continue
+        if scenario_f and m.get("scenario_id") != scenario_f:
+            continue
+        if kind_f and (m.get("kind") or "").lower() != kind_f:
+            continue
+        if exec_f and exec_mode != exec_f:
+            continue
+        if season_f and m.get("season_id") != season_f:
+            continue
+        if parent_f and m.get("parent_match_id") != parent_f:
+            continue
+        if winner_f and (m.get("winner") or "").lower() != winner_f:
+            continue
+        if q and q not in (m.get("title") or "").lower() \
+                and q not in (m.get("id") or "").lower() \
+                and q not in (m.get("scenario_id") or "").lower():
+            continue
+        cleaned.append(m)
+
+    page, total, limit, offset = _paginate(cleaned, query)
+    return 200, {"matches": page, "total": total, "limit": limit, "offset": offset}
 
 
 def _classify_execution_mode(db, raw_roster, explicit_mode):
@@ -658,12 +1154,15 @@ def create_validated_competition(db, body, require_operator_fingerprint=True):
                        "configuration (missing preflight fingerprint)")
 
     roster = body.get("roster") or {}
-    resolved = _resolve_roster(db, s, roster)
+    default_budget = body.get("budget") if isinstance(body.get("budget"), dict) else None
+    resolved = _resolve_roster(db, s, roster, default_budget=default_budget)
     if not any((side.get("agents") or []) for side in resolved.values()):
         raise ApiError(400, "roster has no agents; compose teams in the Team Builder first")
 
     mid = new_id("match")
-    doc = s["definition"]
+    doc = json.loads(json.dumps(s["definition"]))
+    if body.get("max_turns") is not None:
+        doc["max_turns"] = int(body["max_turns"])
     seed = body.get("seed")
     if seed is None:
         seed = doc.get("seed")
@@ -679,6 +1178,8 @@ def create_validated_competition(db, body, require_operator_fingerprint=True):
     cfg["validated_config"] = val["config"]
     cfg["requested_config"] = val["config"]
     cfg["requested_seed"] = seed
+    if body.get("max_turns") is not None:
+        cfg["max_turns"] = int(body["max_turns"])
     cfg["scenario_snapshot"] = doc
     cfg["role_reversal"] = bool(body.get("role_reversal")) or bool(cfg.get("role_reversal"))
     db.create_match({
@@ -708,13 +1209,42 @@ def _match_create(ctx, rest, query, body):
     # roster. Execution modes are enforced here (not just in the frontend):
     # a competition advertised as live can never silently run fixtures, and
     # fixture participants require an explicitly selected mode.
-    match, _val = create_validated_competition(ctx.db, body)
-    return 200, {"match": match}
+    match, val = create_validated_competition(ctx.db, body)
+    return 200, {"match": match, "preflight_fingerprint": val["fingerprint"]}
 
 
 @route("POST", "matches", 0)
 def _match_create_route(ctx, rest, query, body):
-    return _match_create(ctx, rest, query, body)
+    return _with_idempotency(
+        ctx, "matches:create", query, body,
+        lambda: _match_create(ctx, rest, query, body),
+    )
+
+
+@route("POST", "matches", 1)
+@_or400
+def _match_post_one(ctx, rest, query, body):
+    if rest[0] == "validate":
+        from .integrity import validate_competition_config
+        b = dict(body or {})
+        if not b.get("execution_mode"):
+            try:
+                from .integrity import EXECUTION_MODES
+                mode, _kinds = _classify_execution_mode(ctx.db, b.get("roster") or {}, "")
+                if mode in EXECUTION_MODES:
+                    b["execution_mode"] = mode
+            except ApiError:
+                pass
+        val = validate_competition_config(ctx.db, b)
+        return 200, {
+            "valid": val["ready"],
+            "ready": val["ready"],
+            "checks": val["checks"],
+            "config": val["config"],
+            "fingerprint": val["fingerprint"],
+            "classification": val["classification"],
+        }
+    raise ApiError(404, f"unknown match resource '{rest[0]}'")
 
 
 # M2 (v0.8.6): rematch is dispatched through POST /api/matches/{id}/rematch
@@ -893,7 +1423,7 @@ def _endpoints_status(ctx, rest, query, body):
     return 200, {"status": out}
 
 
-def _resolve_roster(db, scenario, roster) -> dict:
+def _resolve_roster(db, scenario, roster, default_budget=None) -> dict:
     """Resolve roster references (roster_id / template_id) into concrete agent entries."""
     resolved = {}
     agents_by_team = {}
@@ -920,6 +1450,15 @@ def _resolve_roster(db, scenario, roster) -> dict:
                 tdef = t["definition"]
             ep_id = ent.get("endpoint_id") or tdef.get("endpoint_id") or ""
             ep = db.get_endpoint(ep_id) if ep_id else None
+            resolved_budget = dict(tdef.get("budget") or {"actions": 40, "tokens": 40000})
+            if isinstance(default_budget, dict):
+                for bk, bv in default_budget.items():
+                    if bv is not None:
+                        resolved_budget[bk] = bv
+            if isinstance(ent.get("budget"), dict):
+                for bk, bv in ent["budget"].items():
+                    if bv is not None:
+                        resolved_budget[bk] = bv
             out_agents.append({
                 # unique per-agent id: reusing the template id made any two
                 # agents built from the same template collide ("duplicate
@@ -931,7 +1470,7 @@ def _resolve_roster(db, scenario, roster) -> dict:
                 "persona": ent.get("persona") or tdef.get("persona") or "",
                 "strategy": ent.get("strategy") or tdef.get("strategy") or "",
                 "permitted_actions": ent.get("permitted_actions") or tdef.get("permitted_actions") or [],
-                "budget": ent.get("budget") or tdef.get("budget") or {"actions": 40, "tokens": 40000},
+                "budget": resolved_budget,
                 "information": ent.get("information") or tdef.get("information") or [],
                 "skills": ent.get("skills") or tdef.get("skills") or {},
                 "start_location": ent.get("start_location") or tdef.get("start_location") or "",
@@ -1046,6 +1585,8 @@ def _match_control(ctx, rest, query, body, action):
                 ctx.runners[mid] = runner
             result = runner.start()
             if result.get("error"):
+                if "terminal status" in result["error"]:
+                    raise ApiError(409, result["error"])
                 raise ApiError(400, result["error"])
             return 200, result
         if runner is None:
@@ -1061,9 +1602,50 @@ def _match_control(ctx, rest, query, body, action):
         return 200, result
 
 
+def _match_cancel(ctx, mid: str, body: dict) -> tuple:
+    m = ctx.db.get_match(mid)
+    if not m:
+        raise ApiError(404, "match not found")
+    if m.get("status") == "cancelled":
+        return 200, {"ok": True, "match_id": mid, "status": "cancelled", "already_cancelled": True}
+    if m.get("status") in ("completed", "terminated", "failed"):
+        raise ApiError(409, f"cannot cancel match in terminal status '{m['status']}'")
+    reason = (body or {}).get("reason") or "cancelled by operator"
+    with ctx.runner_lock:
+        runner = ctx.runners.get(mid)
+    if runner and runner._thread and runner._thread.is_alive():
+        res = runner.terminate(reason, status="cancelled")
+        if res.get("error"):
+            raise ApiError(400, res["error"])
+        runner.wait_finished(timeout=5.0)
+        return 200, {"ok": True, "match_id": mid, "status": "cancelled", "reason": reason}
+    if m.get("status") in ("created", "ready"):
+        ctx.db.update_match(mid, {"status": "cancelled", "winner": "", "finished_at": now_iso()})
+        return 200, {"ok": True, "match_id": mid, "status": "cancelled", "reason": reason}
+    # interrupted or paused without live runner
+    raw = _load_final_state(ctx.db, mid)
+    if raw:
+        raw["phase"] = "cancelled"
+        raw["completion_reason"] = reason
+        st_obj = ArenaState.from_dict(raw)
+        rec = WitnessRecorder(mid, ctx.db)
+        rec.emit(E.E_MATCH_TERMINATED, "conductor", st_obj.turn,
+                 {"reason": reason, "status": "cancelled", "state_hash": st_obj.state_hash()})
+        ctx.db.update_match(mid, {
+            "status": "cancelled", "winner": "", "finished_at": now_iso(),
+            "final_state": canonical_json(st_obj.to_dict()),
+            "state_hash": st_obj.state_hash(),
+        })
+    else:
+        ctx.db.update_match(mid, {"status": "cancelled", "winner": "", "finished_at": now_iso()})
+    return 200, {"ok": True, "match_id": mid, "status": "cancelled", "reason": reason}
+
+
 @route("POST", "matches", 2)
 def _match_action(ctx, rest, query, body):
     mid, action = rest[0], rest[1]
+    if action == "cancel":
+        return _match_cancel(ctx, mid, body)
     if action in ("start", "pause", "resume", "terminate", "reset"):
         return _match_control(ctx, [mid], query, body, action)
     if action == "rematch":
@@ -1124,6 +1706,25 @@ def _match_get2(ctx, rest, query, body):
         return 200, verify_log(ctx.db, mid)
     if what == "score":
         return 200, _score_from_log(ctx, mid)
+    if what == "progress":
+        from .reporting import build_match_progress
+        return 200, build_match_progress(ctx.db, m, runner=ctx.runner(mid))
+    if what == "metrics":
+        from .reporting import build_match_metrics_and_results
+        rep = build_match_metrics_and_results(ctx.db, m, runner=ctx.runner(mid))
+        return 200, {
+            "match_id": mid,
+            "status": rep["status"],
+            "score_status": rep["score_status"],
+            "metrics": rep["metrics"],
+            "model_identities": rep["model_identities"],
+            "final_outcome": rep["final_outcome"],
+            "replay_verification": rep["replay_verification"],
+            "result_trustworthiness": rep["result_trustworthiness"],
+        }
+    if what == "results":
+        from .reporting import build_match_metrics_and_results
+        return 200, build_match_metrics_and_results(ctx.db, m, runner=ctx.runner(mid))
     if what == "export":
         rec = WitnessRecorder(mid, ctx.db)
         events = ctx.db.get_events(mid)
@@ -1235,16 +1836,34 @@ def _tour_list(ctx, rest, query, body):
     # v0.8.5 (D9): supported formats are declared with their implementation
     # status — a format without bracket generation is labeled honestly.
     from .tournament import SUPPORTED_FORMATS
-    return 200, {"tournaments": ctx.db.list_tournaments(),
+    items = ctx.db.list_tournaments()
+    status_f = {s.strip().lower() for s in (query.get("status") or "").split(",") if s.strip()}
+    scen_f = (query.get("scenario_id") or "").strip()
+    fmt_f = (query.get("format") or "").strip().lower()
+    season_f = (query.get("season_id") or "").strip()
+    q = (query.get("q") or "").strip().lower()
+    if status_f:
+        items = [t for t in items if (t.get("status") or "").lower() in status_f]
+    if scen_f:
+        items = [t for t in items if t.get("scenario_id") == scen_f]
+    if fmt_f:
+        items = [t for t in items if ((t.get("config") or {}).get("format") or "").lower() == fmt_f]
+    if season_f:
+        items = [t for t in items if t.get("season_id") == season_f]
+    if q:
+        items = [t for t in items if q in (t.get("name") or "").lower()
+                 or q in (t.get("id") or "").lower()]
+    page, total, limit, offset = _paginate(items, query)
+    return 200, {"tournaments": page, "total": total, "limit": limit, "offset": offset,
                  "supported_formats": SUPPORTED_FORMATS,
                  "participant_classes": ["native_agent", "native_swarm",
                                          "external_platform", "external_mesh",
                                          "remote_laboratory", "human"]}
 
 
-@route("POST", "tournaments", 0)
-def _tour_create(ctx, rest, query, body):
+def _tour_create_impl(ctx, rest, query, body):
     from .tournament import generate_rounds, SUPPORTED_FORMAT_IDS
+    from .integrity import EXECUTION_MODES
     fmt = body.get("format") or "round_robin"
     if fmt not in SUPPORTED_FORMAT_IDS:
         raise ApiError(400, f"unknown or unimplemented tournament format '{fmt}' — "
@@ -1252,6 +1871,8 @@ def _tour_create(ctx, rest, query, body):
     competitors = [c for c in (body.get("competitors") or [])
                    if isinstance(c, str) and c.strip()]
     if not competitors and body.get("pairs"):
+        if body.get("scenario_id") and not ctx.db.get_scenario(body["scenario_id"]):
+            raise ApiError(404, f"scenario '{body['scenario_id']}' not found")
         # legacy shape: explicit pairs become the bracket directly
         tid = new_id("tour")
         ctx.db.upsert_tournament({"id": tid, "name": body.get("name", "Tournament"),
@@ -1272,7 +1893,20 @@ def _tour_create(ctx, rest, query, body):
                             "create rosters in the Team Builder first")
     if not body.get("scenario_id"):
         raise ApiError(400, "scenario_id is required")
+    if not ctx.db.get_scenario(body["scenario_id"]):
+        raise ApiError(404, f"scenario '{body['scenario_id']}' not found")
+    for rid in competitors:
+        if not ctx.db.get_roster(rid):
+            raise ApiError(404, f"competitor roster '{rid}' not found")
     cfg = dict(body.get("config") or {})
+    if body.get("max_turns") is not None and cfg.get("max_turns") is None:
+        cfg["max_turns"] = body.get("max_turns")
+    if cfg.get("max_turns") is not None:
+        mt = cfg["max_turns"]
+        if isinstance(mt, bool) or not isinstance(mt, int) or not (1 <= mt <= 400):
+            raise ApiError(400, f"config.max_turns must be an integer in [1, 400], got {mt!r}")
+    if cfg.get("execution_mode") and cfg["execution_mode"] not in EXECUTION_MODES:
+        raise ApiError(400, f"config.execution_mode must be one of {', '.join(EXECUTION_MODES)}")
     cfg.setdefault("seed", 1847)
     cfg["format"] = fmt
     try:
@@ -1299,6 +1933,14 @@ def _tour_create(ctx, rest, query, body):
                  "rounds_generated": len(specs)}
 
 
+@route("POST", "tournaments", 0)
+def _tour_create(ctx, rest, query, body):
+    return _with_idempotency(
+        ctx, "tournaments:create", query, body,
+        lambda: _tour_create_impl(ctx, rest, query, body),
+    )
+
+
 @route("GET", "tournaments", 1)
 def _tour_get(ctx, rest, query, body):
     from .tournament import standings as tournament_standings
@@ -1317,6 +1959,24 @@ def _tour_get(ctx, rest, query, body):
                  "standings": tournament_standings(ctx, rest[0])}
 
 
+@route("GET", "tournaments", 2)
+def _tour_get2(ctx, rest, query, body):
+    from .tournament import standings as tournament_standings, export_tournament
+    tid, what = rest[0], rest[1]
+    t = ctx.db.get_tournament(tid)
+    if not t:
+        raise ApiError(404, "tournament not found")
+    if what == "standings":
+        return 200, {"tournament_id": tid, "status": t["status"],
+                     "standings": tournament_standings(ctx, tid)}
+    if what == "export":
+        fmt = (query.get("format") or "json").strip().lower()
+        if fmt not in ("json", "csv"):
+            raise ApiError(400, f"unsupported export format '{fmt}'")
+        return 200, export_tournament(ctx, tid, fmt=fmt)
+    raise ApiError(404, f"unknown tournament resource '{what}'")
+
+
 # v0.8.5 (D8/D9): the former `_run_single_match` (blocking wait inside the
 # HTTP request, unvalidated match creation) and `_tournament_standings`
 # (score-comparison winners) were replaced by server/tournament.py — shared
@@ -1325,30 +1985,40 @@ def _tour_get(ctx, rest, query, body):
 
 @route("POST", "tournaments", 2)
 def _tour_run(ctx, rest, query, body):
-    """Start or resume tournament progression (v0.8.5, D8).
-
-    ASYNCHRONOUS: the endpoint returns immediately; matches run one at a time
-    in a background worker. Round state is visible via GET /api/tournaments/{id}
-    and live-updated through the event stream. A tournament left unfinished by
-    a restart is resumed from its completed rounds."""
-    from .tournament import TournamentProgressor
-    if rest[1] != "run":
-        raise ApiError(404, "unknown tournament action")
-    t = ctx.db.get_tournament(rest[0])
+    """Tournament control actions: run/start, cancel, export."""
+    from .tournament import TournamentProgressor, cancel_tournament, export_tournament
+    tid, action = rest[0], rest[1]
+    t = ctx.db.get_tournament(tid)
     if not t:
         raise ApiError(404, "tournament not found")
+    if action == "cancel":
+        res = cancel_tournament(ctx, tid, (body or {}).get("reason") or "cancelled by operator")
+        if res.get("error"):
+            raise ApiError(int(res.get("code", 400)), res["error"])
+        return 200, res
+    if action == "export":
+        fmt = ((body or {}).get("format") or query.get("format") or "json").strip().lower()
+        if fmt not in ("json", "csv"):
+            raise ApiError(400, f"unsupported export format '{fmt}'")
+        return 200, export_tournament(ctx, tid, fmt=fmt)
+    if action not in ("run", "start"):
+        raise ApiError(404, "unknown tournament action")
+    if t.get("status") == "cancelled":
+        raise ApiError(409, "cannot start a cancelled tournament")
+    if action == "start" and t.get("status") in ("done", "partial", "failed"):
+        raise ApiError(409, f"tournament already finished with status '{t.get('status')}'")
     with ctx.tournament_lock:
         if ctx.shutting_down.is_set():
             raise ApiError(503, "application shutting down")
-        prog = ctx.tournament_workers.get(rest[0])
+        prog = ctx.tournament_workers.get(tid)
         if prog is None or not (prog.thread and prog.thread.is_alive()):
-            prog = TournamentProgressor(ctx, rest[0])
-            ctx.tournament_workers[rest[0]] = prog
+            prog = TournamentProgressor(ctx, tid)
+            ctx.tournament_workers[tid] = prog
         res = prog.start()
-    rounds = ctx.db.list_tournament_rounds(rest[0])
+    rounds = ctx.db.list_tournament_rounds(tid)
     pending = sum(1 for r in rounds if r["status"] in ("pending", "running"))
-    return 200, {"ok": True, "worker": res["status"], "rounds_total": len(rounds),
-                 "rounds_pending": pending,
+    return 200, {"ok": True, "tournament_id": tid, "worker": res["status"],
+                 "rounds_total": len(rounds), "rounds_pending": pending,
                  "note": "progression runs in the background — poll the "
                          "tournament rounds or watch the event stream"}
 
@@ -1924,18 +2594,41 @@ def _exp_delete(ctx, rest, query, body):
 @route("GET", "campaigns", 0)
 def _camp_list(ctx, rest, query, body):
     out = ctx.db.list_campaigns()
-    for c in out:
+    status_f = {s.strip().lower() for s in (query.get("status") or "").split(",") if s.strip()}
+    scen_f = (query.get("scenario_id") or "").strip()
+    mode_f = (query.get("mode") or "").strip().lower()
+    q = (query.get("q") or "").strip().lower()
+    if status_f:
+        out = [c for c in out if (c.get("status") or "").lower() in status_f]
+    if scen_f:
+        out = [c for c in out if c.get("scenario_id") == scen_f]
+    if mode_f:
+        out = [c for c in out if (c.get("mode") or "").lower() == mode_f]
+    if q:
+        out = [c for c in out if q in (c.get("name") or "").lower()
+               or q in (c.get("id") or "").lower()]
+    page, total, limit, offset = _paginate(out, query)
+    for c in page:
         c["rounds"] = ctx.db.list_campaign_rounds(c["id"])
-    return 200, {"campaigns": out}
+    return 200, {"campaigns": page, "total": total, "limit": limit, "offset": offset}
 
 
-@route("POST", "campaigns", 0)
-def _camp_create(ctx, rest, query, body):
+def _camp_create_impl(ctx, rest, query, body):
     from .campaigns import validate_definition, default_definition
-    defn = body.get("definition") or default_definition()
+    if isinstance(body.get("definition"), dict):
+        defn = body["definition"]
+    else:
+        defn = default_definition()
+        for k in ("name", "scenario_id", "rounds", "seed_base", "turn_delay_ms",
+                  "carry", "notes", "sides", "max_turns", "execution_mode", "budget"):
+            if k in body and body[k] is not None:
+                defn[k] = body[k]
     err = validate_definition(defn, lambda sid: ctx.db.get_scenario(sid) is not None)
     if err:
         raise ApiError(400, err)
+    for team, side in (defn.get("sides") or {}).items():
+        if side.get("roster_id") and not ctx.db.get_roster(side["roster_id"]):
+            raise ApiError(404, f"campaign side '{team}' roster '{side['roster_id']}' not found")
     cid = body.get("id") or new_id("camp")
     ctx.db.upsert_campaign({"id": cid, "name": defn.get("name", cid),
                             "scenario_id": defn["scenario_id"],
@@ -1943,6 +2636,14 @@ def _camp_create(ctx, rest, query, body):
                             "config": defn, "state": {}, "status": "created",
                             "current_round": 0})
     return 200, {"campaign": ctx.db.get_campaign(cid)}
+
+
+@route("POST", "campaigns", 0)
+def _camp_create(ctx, rest, query, body):
+    return _with_idempotency(
+        ctx, "campaigns:create", query, body,
+        lambda: _camp_create_impl(ctx, rest, query, body),
+    )
 
 
 @route("GET", "campaigns", 1)
@@ -1954,37 +2655,103 @@ def _camp_get(ctx, rest, query, body):
     return 200, {"campaign": c}
 
 
+@route("GET", "campaigns", 2)
+def _camp_get2(ctx, rest, query, body):
+    from .campaigns import export_campaign
+    cid, what = rest[0], rest[1]
+    if what == "export":
+        fmt = (query.get("format") or "json").strip().lower()
+        if fmt not in ("json", "csv"):
+            raise ApiError(400, f"unsupported export format '{fmt}'")
+        res = export_campaign(ctx, cid, fmt=fmt)
+        if res.get("error"):
+            raise ApiError(404, res["error"])
+        return 200, res
+    raise ApiError(404, f"unknown campaign resource '{what}'")
+
+
 @route("POST", "campaigns", 2)
 def _camp_action(ctx, rest, query, body):
-    from .campaigns import CampaignRunner
+    from .campaigns import CampaignRunner, CampaignProgressor, cancel_campaign, export_campaign
+    cid = rest[0]
     action = rest[1] if len(rest) > 1 else "run-next"
     if action == "run-next":
+        c = ctx.db.get_campaign(cid)
+        if not c:
+            raise ApiError(404, "campaign not found")
+        if c["status"] in ("cancelled", "paused"):
+            raise ApiError(409, f"cannot run-next while campaign is '{c['status']}'")
         runner = CampaignRunner(ctx.db, ctx.hub.broadcast, start_match=ctx.start_research_match,
                                 stopping=ctx.shutting_down.is_set)
-        result = ctx.run_research(('campaign', rest[0]), lambda: runner.run_next_round(rest[0]))
+        result = ctx.run_research(('campaign', cid), lambda: runner.run_next_round(cid))
         if result.get("error") and "campaign" not in result:
             raise ApiError(400, result["error"])
         return 200, result
-    if action == "pause":
-        c = ctx.db.get_campaign(rest[0])
+    if action == "start":
+        c = ctx.db.get_campaign(cid)
         if not c:
             raise ApiError(404, "campaign not found")
+        if c["status"] == "cancelled":
+            raise ApiError(409, "cannot start a cancelled campaign")
+        if c["status"] == "done":
+            raise ApiError(409, "campaign already completed")
+        with ctx.campaign_lock:
+            if ctx.shutting_down.is_set():
+                raise ApiError(503, "application shutting down")
+            worker = ctx.campaign_workers.get(cid)
+            if worker is None or not (worker.thread and worker.thread.is_alive()):
+                worker = CampaignProgressor(ctx, cid)
+                ctx.campaign_workers[cid] = worker
+            res = worker.start()
+        if res.get("error"):
+            raise ApiError(400, res["error"])
+        return 200, res
+    if action == "cancel":
+        res = cancel_campaign(ctx, cid, (body or {}).get("reason") or "cancelled by operator")
+        if res.get("error"):
+            raise ApiError(int(res.get("code", 400)), res["error"])
+        return 200, res
+    if action == "export":
+        fmt = ((body or {}).get("format") or query.get("format") or "json").strip().lower()
+        if fmt not in ("json", "csv"):
+            raise ApiError(400, f"unsupported export format '{fmt}'")
+        res = export_campaign(ctx, cid, fmt=fmt)
+        if res.get("error"):
+            raise ApiError(404, res["error"])
+        return 200, res
+    if action == "pause":
+        c = ctx.db.get_campaign(cid)
+        if not c:
+            raise ApiError(404, "campaign not found")
+        if c["status"] in ("done", "cancelled"):
+            raise ApiError(409, f"cannot pause campaign in status '{c['status']}'")
+        with ctx.campaign_lock:
+            worker = ctx.campaign_workers.get(cid)
+            if worker:
+                worker.stop()
         ctx.db.upsert_campaign({"id": c["id"], "name": c["name"],
                                 "scenario_id": c["scenario_id"], "mode": c["mode"],
                                 "config": c["config"], "state": c["state"],
                                 "status": "paused",
                                 "current_round": c.get("current_round", 0)})
-        return 200, {"ok": True, "status": "paused"}
+        return 200, {"ok": True, "campaign_id": cid, "status": "paused"}
     if action == "resume":
-        c = ctx.db.get_campaign(rest[0])
+        c = ctx.db.get_campaign(cid)
         if not c:
             raise ApiError(404, "campaign not found")
+        if c["status"] in ("done", "cancelled"):
+            raise ApiError(409, f"cannot resume campaign in status '{c['status']}'")
         ctx.db.upsert_campaign({"id": c["id"], "name": c["name"],
                                 "scenario_id": c["scenario_id"], "mode": c["mode"],
                                 "config": c["config"], "state": c["state"],
                                 "status": "running",
                                 "current_round": c.get("current_round", 0)})
-        return 200, {"ok": True, "status": "running",
+        if (body or {}).get("autostart"):
+            with ctx.campaign_lock:
+                worker = CampaignProgressor(ctx, cid)
+                ctx.campaign_workers[cid] = worker
+                worker.start()
+        return 200, {"ok": True, "campaign_id": cid, "status": "running",
                      "checkpoint": c["state"],
                      "note": "checkpoint preserved — campaign resumes across restarts"}
     raise ApiError(404, f"unknown campaign action '{action}'")
@@ -2888,7 +3655,8 @@ def _preflight(ctx, rest, query, body):
             try:
                 from ..adapters.base import get_adapter, AdapterError
                 ad = get_adapter(ep["kind"])
-                r = ad.list_models(ep) if hasattr(ad, "list_models") else None
+                r = ad.discover(ep) if hasattr(ad, "discover") else (
+                    ad.list_models(ep) if hasattr(ad, "list_models") else None)
                 models = r if isinstance(r, list) else None
                 checks.append({"check": f"endpoint {ep['name']}", "ok": True,
                                "detail": "reachable",

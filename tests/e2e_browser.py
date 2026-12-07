@@ -311,7 +311,10 @@ def main():
             sels.nth(2).select_option(rivals[0]["id"])
             page.click("text=fixture test")
             page.wait_for_selector("#cc-status-chip", timeout=15000)
-            page.wait_for_timeout(2500)
+            page.wait_for_function(
+                """() => ["running", "completed", "waiting_inference"].includes(
+                    document.querySelector("#cc-status-chip")?.textContent.trim().toLowerCase())""",
+                timeout=15000)
             status = page.inner_text("#cc-status-chip")
             check(e, status.strip().lower() in ("running", "completed", "waiting_inference"),
                   f"fixture quick match is executing (status: {status})")
@@ -514,10 +517,8 @@ def main():
             check(e, "WITNESS EVENT STREAM" in body_txt, "witness stream present")
             check(e, "PURPLE" in body_txt and "ORANGE" in body_txt, "score panels present")
             shot("07-spectator")
-            # completion is verified against the AUTHORITATIVE record (the
-            # live status chip can be overwritten by stream-status updates);
-            # then the completion event must be visible in the spectator's
-            # replayed Witness stream
+            # Check the open spectator against the persisted match, then
+            # confirm the completion event remains visible on replay.
             deadline = time.time() + 90
             final = None
             while time.time() < deadline:
@@ -527,6 +528,9 @@ def main():
                     break
                 page.wait_for_timeout(1000)
             check(e, final == "completed", f"fixture match completed authoritatively ({final})")
+            status = page.get_by_text("STATUS", exact=True).locator("..").locator("b")
+            check(e, status.count() == 1 and status.inner_text() == final,
+                  "open spectator status matches the completed backend match")
             page.reload()
             page.wait_for_selector("text=LIVE COMPETITIONS", timeout=15000)
             page.click("button:has-text('W6 Spectated Fixture')")
@@ -679,6 +683,7 @@ def main():
             # UI confirms after restart
             page.goto(app.base + "/#/trophy")
             page.wait_for_selector("text=Trophy Room", timeout=15000)
+            page.wait_for_function("() => document.body.innerText.includes('E2E Season')", timeout=15000)
             check(e, "E2E Season" in page.inner_text("body"), "season visible in UI after restart")
             shot("12-final-persistence")
         workflow("W10 Restart + configuration persistence", lambda e: w10(e))

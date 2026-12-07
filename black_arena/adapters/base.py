@@ -6,11 +6,17 @@ they receive projections and return verbs.
 """
 
 import json
+import http.client
+import threading
+from contextvars import ContextVar
 import socket
 import time
 import urllib.error
 import urllib.request
 from typing import Optional
+
+
+MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
 
 class AdapterError(Exception):
@@ -20,6 +26,59 @@ class AdapterError(Exception):
         super().__init__(message)
         self.kind = kind          # connection|timeout|http|bad_response|config
         self.status = status
+
+
+_active_request = ContextVar("arena_request", default=None)
+
+
+class PendingRequest:
+    """Own a duplicate socket until the worker exits, including header reads."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.socket = None
+        self.cancelled = False
+
+    def run(self, function, *args, **kwargs):
+        token = _active_request.set(self)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _active_request.reset(token)
+            with self.lock:
+                if self.socket is not None:
+                    self.socket.close()
+                    self.socket = None
+
+    def connect(self, *args, **kwargs):
+        sock = socket.create_connection(*args, **kwargs)
+        with self.lock:
+            if self.cancelled:
+                sock.close()
+                raise OSError("request cancelled")
+            if self.socket is not None:
+                self.socket.close()
+            self.socket = sock.dup()
+        return sock
+
+    def cancel(self):
+        with self.lock:
+            self.cancelled = True
+            if self.socket is not None:
+                try:
+                    self.socket.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    # The peer may already have closed its end.
+                    pass
+
+
+class _RequestHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
+    def do_open(self, http_class, req, **kwargs):
+        def connection(*args, **options):
+            conn = http_class(*args, **options)
+            conn._create_connection = _active_request.get().connect
+            return conn
+        return super().do_open(connection, req, **kwargs)
 
 
 def http_json(url: str, method: str = "GET", body: Optional[dict] = None,
@@ -33,8 +92,16 @@ def http_json(url: str, method: str = "GET", body: Optional[dict] = None,
         data = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
+        open_request = urllib.request.urlopen
+        if _active_request.get() is not None:
+            open_request = urllib.request.build_opener(_RequestHandler()).open
+        with open_request(req, timeout=timeout) as resp:
+            expected = resp.length
+            raw = resp.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise AdapterError("provider response exceeds size limit", kind="bad_response")
+            if expected is not None and len(raw) != expected:
+                raise AdapterError("provider disconnected before completing response", kind="connection")
             ctype = resp.headers.get("Content-Type", "")
             if "json" in ctype or not ctype:
                 try:
@@ -47,7 +114,8 @@ def http_json(url: str, method: str = "GET", body: Optional[dict] = None,
     except urllib.error.HTTPError as e:
         detail = ""
         try:
-            detail = e.read().decode("utf-8", errors="replace")[:500]
+            with e:
+                detail = e.read(2000).decode("utf-8", errors="replace")[:500]
         except Exception:
             pass
         raise AdapterError(f"HTTP {e.code} from endpoint: {detail or e.reason}",
@@ -60,7 +128,7 @@ def http_json(url: str, method: str = "GET", body: Optional[dict] = None,
         raise AdapterError(f"connection failed: {reason}", kind="connection")
     except (TimeoutError, socket.timeout):
         raise AdapterError(f"request timed out after {timeout}s", kind="timeout")
-    except OSError as e:
+    except (OSError, http.client.HTTPException) as e:
         raise AdapterError(f"connection failed: {e}", kind="connection")
 
 
@@ -84,6 +152,31 @@ class ModelAdapter:
 
     def test(self, endpoint: dict) -> dict:
         raise NotImplementedError
+
+    def inspect_provider(self, endpoint: dict) -> dict:
+        """Read-only inspection distinguishing stored, loaded, and served models."""
+        try:
+            models, ms = measure_latency(lambda: self.discover(endpoint))
+            return {
+                "reachable": True,
+                "compatible": True,
+                "latency_ms": ms,
+                "stored_models": [],
+                "loaded_models": [],
+                "served_models": list(models or []),
+                "error": None,
+            }
+        except AdapterError as e:
+            return {
+                "reachable": False if e.kind in ("connection", "timeout") else True,
+                "compatible": False if e.kind in ("bad_response", "http", "config") else None,
+                "latency_ms": None,
+                "stored_models": [],
+                "loaded_models": [],
+                "served_models": [],
+                "error": f"{e.kind}: {e}",
+                "error_kind": e.kind,
+            }
 
     def complete(self, endpoint: dict, model: str, messages: list,
                  params: Optional[dict] = None, timeout: float = 60.0) -> dict:
@@ -125,6 +218,18 @@ class _HumanAdapter(ModelAdapter):
     def test(self, endpoint):
         return {"ok": True, "latency_ms": 0, "models": 1,
                 "detail": "human player slot — decisions come from the console"}
+
+    def inspect_provider(self, endpoint: dict) -> dict:
+        return {
+            "reachable": True,
+            "compatible": True,
+            "human": True,
+            "latency_ms": 0,
+            "stored_models": [],
+            "loaded_models": [],
+            "served_models": [],
+            "error": None,
+        }
 
     def complete(self, endpoint, model, messages, params=None, timeout=60.0):
         raise AdapterError("human turns are handled by the conductor player console",

@@ -15,7 +15,7 @@ import unittest
 import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tests.mocks import BaseTestCase, FakeInferenceWorld
+from tests.mocks import BaseTestCase, FakeInferenceWorld, FakeOpenAIHandler
 from black_arena.storage.db import Database
 from black_arena.storage.seed import seed_builtin_content
 from black_arena.server.http import AppContext, serve
@@ -165,6 +165,56 @@ class TestAPI(BaseTestCase):
         requested = {e["payload"]["model"] for e in res["events"]
                      if e["type"] == "model_request"}
         self.assertEqual(requested, {"fixture-alpha", "fixture-beta"})
+        final_turn = max(e["turn"] for e in res["events"] if e["type"] == "turn_started")
+        final_models = {e["payload"]["model"] for e in res["events"]
+                        if e["type"] == "model_request" and e["turn"] == final_turn}
+        self.assertEqual(final_models, requested)
+
+    def test_native_tool_calls_reach_the_reducer_after_corrective_retry(self):
+        _, endpoint = self._ep("tool provider", "openai_compat", self.world.openai_url)
+        tool = {"type": "function", "function": {
+            "name": "wait", "parameters": {"type": "object", "properties": {}}}}
+        call = {"type": "function", "function": {"name": "wait", "arguments": "{}"}}
+        self.world.script("fixture-beta", ['{"verb":"wait","params":{}}'])
+        self.world.script("fixture-alpha", [
+            {"content": None, "tool_calls": [call, call]},
+            {"content": None, "tool_calls": [call]},
+        ])
+        scenario = self.ctx.db.get_scenario("sandbox_blank")["definition"]
+        scenario = {**scenario, "id": "tool_round", "max_turns": 1}
+        self.api("POST", "/api/scenarios", scenario)
+        roster = {
+            "purple": {"agents": [{
+                "id": "tool_agent", "template_id": "agt_brass_guardian",
+                "endpoint_id": endpoint, "model": "fixture-alpha",
+                "protocol": "openai_tool_calls", "params": {"tools": [tool]},
+            }]},
+            "orange": {"agents": [{
+                "id": "text_agent", "template_id": "agt_pip_hunter",
+                "endpoint_id": endpoint, "model": "fixture-beta",
+            }]},
+        }
+        _, created = self._preflight_create({
+            "scenario_id": "tool_round", "roster": roster, "execution_mode": "live",
+        })
+        mid = created["match"]["id"]
+        self.api("POST", f"/api/matches/{mid}/start")
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            _, result = self.api("GET", f"/api/matches/{mid}")
+            if result["match"]["status"] == "completed":
+                break
+            time.sleep(0.05)
+        self.assertEqual(result["match"]["status"], "completed")
+        _, result = self.api("GET", f"/api/matches/{mid}/events")
+        events = [e for e in result["events"] if e["actor"] == "tool_agent"]
+        self.assertTrue(any(e["type"] == "action_accepted" and
+                            e["payload"]["verb"] == "wait" for e in events), events)
+        parses = [e["payload"] for e in events if e["type"] == "protocol_parse"]
+        self.assertEqual([(p["parse_ok"], p["retry"]) for p in parses],
+                         [(False, False), (True, True)])
+        calls = [entry for entry in FakeOpenAIHandler.calls if entry["model"] == "fixture-alpha"]
+        self.assertTrue(all(entry["params"].get("tools") == [tool] for entry in calls[-2:]))
 
     def test_competition_after_broken_schema9_upgrade(self):
         """Reopen a broken v9 database, then complete the real HTTP workflow

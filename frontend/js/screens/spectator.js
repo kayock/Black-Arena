@@ -10,6 +10,14 @@ import { api, connectSSE, disconnectSSE, onArenaEvent, onSSEStatus } from "../ap
 import { el } from "../ui.js";
 import { createCommentaryPanel } from "../arena/commentary.js";
 
+const MATCH_STATUS_BY_EVENT = new Map([
+  ["match_started", "running"],
+  ["match_paused", "paused"],
+  ["match_resumed", "running"],
+  ["match_completed", "completed"],
+  ["match_terminated", "terminated"],
+]);
+
 export async function renderSpectator(container) {
   const { matches } = await api.get("/api/matches");
   const live = matches.filter((m) => m.status === "running");
@@ -84,10 +92,9 @@ export async function renderSpectator(container) {
       const inf = document.getElementById("spec-inflight");
       if (inf) inf.textContent = String(Math.max(0, (parseInt(inf.textContent || "0", 10) || 0) - 1)) + " in flight";
     }
-    if (e.type === "match_completed" || e.type === "match_terminated") {
-      const st = document.getElementById("spec-status");
-      if (st) st.textContent = e.type === "match_completed" ? "match complete" : "match terminated";
-    }
+    const matchStatus = MATCH_STATUS_BY_EVENT.get(e.type);
+    const matchState = document.getElementById("spec-match-state");
+    if (matchStatus && matchState) matchState.textContent = matchStatus;
   }
 
   async function openMatch(mid) {
@@ -136,7 +143,7 @@ export async function renderSpectator(container) {
           el("b", { style: { fontSize: "18px" } },
             energy && energy.report ? `${energy.report.wh_total ?? "unavailable"} Wh` : "no telemetry")),
         el("div", {}, el("div", { class: "muted", style: { fontSize: "11px" } }, "STATUS"),
-          el("b", { style: { fontSize: "18px" } }, match.status)))));
+          el("b", { id: "spec-match-state", style: { fontSize: "18px" } }, match.status)))));
 
     const commentary = createCommentaryPanel({ height: 120 });
     stage.append(commentary.el);

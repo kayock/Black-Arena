@@ -1,3 +1,30 @@
+## v1.1.0 — Native Operational API, Replay Integrity Repair & Samwise Integration
+
+- **Reconciled baseline**: Built cleanly atop the unpackaged `v1.0.8` candidate tree (preserving all `v1.0.6` final-round fairness & native tool calling and `v1.0.7` outcome/protection-credit/pause-resume/inline-reasoning/transport-bounding repairs).
+- **Scoped LAN Operational Surface (`lan_policy.py`, `lan_proxy.py`, `http.py`, `deploy/`)**: Preserved existing unauthenticated read-only LAN routes (`/api/health`, `/api/seasons*`, `/api/tournaments*`, `/api/matches*`, `/api/campaigns*`, `/api/events/stream`) while adding SHA-256 constant-time token authorization (`Authorization: Bearer` / `X-Black-Arena-Token`), fail-closed `503` when unconfigured, optional `X-Black-Arena-Operation` / `X-Black-Arena-Target` enforcement, header secret stripping, non-secret audit logging (`lan_audit.jsonl`), `HEAD` support (including SSE), dual-listener (`--lan-host` / `--lan-port`), and explicit `403` blocking of administrative, credential, and destructive routes.
+- **Discovery & Non-Mutating Provider Inspection (`api.py`, `adapters/*.py`)**: Added `GET /api/capabilities`, `/api/modes`, `/api/modes/<id>`, `/api/providers`, `/api/providers/<id>`, `/api/models`, and `/api/endpoints/<id>/inspect` distinguishing `configured_models`, `stored_model_ids`, `loaded_model_ids`, `available_models`, `reachable`, and `compatible` without loading, stopping, or switching host models or exposing `api_key`.
+- **Native Filtering, Pagination & Idempotency (`api.py`, `storage/db.py`)**: Added query filters (`status`, `mode`, `scenario_id`, `kind`, `execution_mode`, `season_id`, `parent_match_id`, `winner`, `q`, `limit`, `offset`) across list endpoints while keeping full lists when omitted. Bumped `SCHEMA_VERSION = 11` with `idempotency_records` and atomic `BEGIN IMMEDIATE` replay/conflict handling (`200` with `idempotent_replay=True`, `409` on payload mismatch) on match, tournament, and campaign creation.
+- **Pause Race, Cancellation, Model Identity & Campaign Fixes (`conductor.py`, `tournament.py`, `campaigns.py`)**: Eliminated the `MatchRunner.pause()` step-boundary race (`_step_cv`, `_pause_abort`, `_active_pending.cancel()`), prevented restarting `"cancelled"` matches, recorded explicit `configured_model` vs `served_model` identity status on `E_MODEL_RESPONSE`, fixed `_agent_drift()` partial-budget handling and campaign round-2 carried `budget` initialization, and added async `cancel`/`export` for tournaments and campaigns plus `max_turns` (`[1, 400]`) propagation.
+- **Replay Integrity Repair (`witness/recorder.py`, `engine/events.py`, `agents/memory.py`)**: Repaired live `match_ead580242b3764bb` replay divergence (seq 258 / final `state_hash` mismatch) by emitting Witness cognitive events (`E_NOTE_APPENDED`, `E_PRIORITIES_UPDATED`, `E_BELIEF_UPDATED`, `E_AGENT_SUSPENDED`) and backward-compatibly reconstructing pre-v1.1.0 cognitive and `fault_domain`-aware error state during replay without mutating historical DB rows.
+- **Truthful Competition Reporting (`reporting.py`, `api.py`)**: Added `GET /api/matches/<id>/progress`, `/metrics`, and `/results` explicitly separating execution completion, full-round completion, early termination, provider failures, parse failures, rejected actions, duplicate actions, model mismatches, provisional vs final scores, replay verification, and overall `result_trustworthiness`.
+
+# v1.0.7 candidate
+
+- Wait for the actual match status and season text in the browser regressions.
+- Award draw bonuses only for completed ties. Determine the winning team before applying outcome bonuses. Cancelled matches have no winner.
+- Limit protection credit to elapsed rounds in active and finished games.
+- Save the next scheduled agent with each checkpoint and resume unfinished rounds without repeating scheduled world events.
+- Discard leading inline reasoning and reject ambiguous delimiters before parsing actions.
+- Bound provider JSON at 16 MiB and classify truncated transfers as connection failures.
+
+# v1.0.6
+
+- Give every eligible agent its scheduled action in the final round when the round limit decides the match. Scenario objectives can still end a match mid-round.
+- Forward configured native tool definitions to compatible providers and feed structured tool calls through the same reducer and permissions as text actions, including on the corrective retry.
+- Reject malformed and multi-call native tool replies. Add HTTP-level regressions for final-round fairness and native tool-call handling.
+- Keep the open Spectator lifecycle status in sync with the match while the connection indicator tracks the event stream.
+- Forward Ollama's optional native structured-output format.
+
 # Changelog
 
 ## v1.0.4 — Post-release reliability and integrity audit

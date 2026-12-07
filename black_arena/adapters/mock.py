@@ -23,6 +23,19 @@ class MockAdapter(ModelAdapter):
         return {"ok": True, "latency_ms": 1, "models": len(self.discover(endpoint)),
                 "detail": "mock fixture endpoint (not real inference)"}
 
+    def inspect_provider(self, endpoint: dict) -> dict:
+        models = self.discover(endpoint)
+        return {
+            "reachable": True,
+            "compatible": True,
+            "fixture": True,
+            "latency_ms": 1,
+            "stored_models": [],
+            "loaded_models": [],
+            "served_models": [{**m, "loaded": True, "stored": False, "fixture": True} for m in models],
+            "error": None,
+        }
+
     def complete(self, endpoint: dict, model: str, messages: list,
                  params: Optional[dict] = None, timeout: float = 60.0) -> dict:
         # `params` (per-binding) is the caller's live dict; the script cursor

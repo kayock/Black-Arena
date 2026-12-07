@@ -68,11 +68,12 @@ class FakeOpenAIHandler(BaseHTTPRequestHandler):
         idx = self.server.cursors.setdefault(model, 0)
         self.server.cursors[model] = idx + 1
         content = script[idx % len(script)]
+        message = content if isinstance(content, dict) else {"content": content}
         self._json({
             "id": f"chat-{uuid.uuid4().hex[:8]}",
             "model": model,
             "choices": [{"index": 0,
-                         "message": {"role": "assistant", "content": content},
+                         "message": {"role": "assistant", **message},
                          "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 42, "completion_tokens": 7, "total_tokens": 49},
         })

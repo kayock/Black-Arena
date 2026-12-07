@@ -25,7 +25,7 @@ from ..engine.scenario import (build_initial_state, resolve_effective_scenario,
                                apply_role_reversal,
                                validate_scenario, ScenarioError)
 from ..engine.state import ArenaState, AgentState
-from ..agents.parser import parse_action
+from ..agents.parser import answer_text, parse_action
 from ..agents.protocols import parse_with_protocol, corrective_retry_for, protocol_instruction
 from ..engine import identifiers as ID
 from ..engine.events import E_PROTOCOL_PARSE
@@ -34,8 +34,36 @@ from ..agents.prompt import build_prompt
 from ..engine.projection import build_projection
 from ..util.jsonutil import canonical_json
 from ..adapters import get_adapter, AdapterError
+from ..adapters.base import PendingRequest
 from ..witness.recorder import WitnessRecorder
 from ..util.jsonutil import now_iso, canonical_hash, truncate
+
+
+def _classify_model_identity(configured: str, served: str):
+    """Distinguish exact configured-vs-served identity without silent substitution."""
+    import os as _os
+    cfg = (configured or "").strip()
+    srv = (served or "").strip()
+    if not cfg:
+        return ("unconfigured", False)
+    if not srv:
+        return ("unreported", False)
+    if srv == cfg:
+        return ("exact_match", False)
+    if srv == f"{cfg}:latest" or cfg == f"{srv}:latest":
+        return ("equivalent_tag", False)
+    cfg_stem = _os.path.basename(cfg).removesuffix(".gguf")
+    srv_stem = _os.path.basename(srv).removesuffix(".gguf")
+    if cfg_stem and srv_stem and cfg_stem == srv_stem:
+        return ("path_or_extension_variant", False)
+    return ("mismatch", True)
+
+
+def _action_response_text(result: dict, protocol: str) -> str:
+    calls = result.get("tool_calls")
+    if calls and protocol in ("auto", "openai_tool_calls"):
+        return canonical_json({"tool_calls": calls})
+    return result.get("text", "")
 
 
 MAX_CONSECUTIVE_ERRORS = 3
@@ -135,8 +163,14 @@ class MatchRunner:
         self._lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
         self._pause = threading.Event()
+        self._pause_abort = threading.Event()
         self._stop = threading.Event()
         self._terminate = threading.Event()
+        self._terminate_status = "terminated"
+        self._terminate_reason = "terminated by operator"
+        self._step_cv = threading.Condition()
+        self._in_step = False
+        self._active_pending: Optional[PendingRequest] = None
         self.human_inputs: dict = {}          # agent_id -> submitted JSON text (Phase 13)
         self.human_awaiting: set = set()      # agents currently waiting on the console
         self.human_timeout_s: float = 3600.0
@@ -177,6 +211,8 @@ class MatchRunner:
                 return {"error": "match not found"}
             if match["status"] in ("running", "paused"):
                 return {"error": f"match is {match['status']}"}
+            if match["status"] in ("cancelled", "completed", "terminated", "failed"):
+                return {"error": f"cannot start match in terminal status '{match['status']}'"}
             snapshot = (match.get("config") or {}).get("scenario_snapshot")
             scenario = {"definition": snapshot} if snapshot is not None else self.db.get_scenario(match["scenario_id"])
             if not scenario:
@@ -227,8 +263,17 @@ class MatchRunner:
                         for a in (side.get("agents") or [])]
 
                 def _agent_drift(va, aa) -> bool:
-                    for f in ("endpoint_id", "model", "template_id", "budget"):
+                    for f in ("endpoint_id", "model", "template_id"):
                         if va.get(f) and aa.get(f) != va.get(f):
+                            return True
+                    vb = va.get("budget")
+                    if vb:
+                        ab = aa.get("budget") or {}
+                        if isinstance(vb, dict):
+                            for bk, bv in vb.items():
+                                if bv is not None and ab.get(bk) != bv:
+                                    return True
+                        elif ab != vb:
                             return True
                     if bool(va.get("human")) != bool(aa.get("human")):
                         return True
@@ -272,7 +317,13 @@ class MatchRunner:
                 raw = match.get("final_state") or ""
                 if not raw:
                     return {"error": "cannot resume: no stored state"}
-                self.state = ArenaState.from_dict(json.loads(raw))
+                checkpoint = json.loads(raw)
+                self._resume_index = checkpoint.get("_next_agent")
+                if "_event_seq" in checkpoint:
+                    self.db.recover_checkpoint(self.match_id, checkpoint["_event_seq"])
+                self.protocol_metrics = checkpoint.get("_metrics", {})
+                self._endpoint_failures = checkpoint.get("_failures", {})
+                self.state = ArenaState.from_dict(checkpoint)
                 self.state.phase = "running"
             else:
                 self.state = build_initial_state(self.effective_doc, self.match_id)
@@ -320,14 +371,21 @@ class MatchRunner:
             self.rotation = _interleave(self.rotation, self.state)
 
             self._pause.clear()
+            self._pause_abort.clear()
             self._stop.clear()
             self._terminate.clear()
+            self._terminate_status = "terminated"
+            self._terminate_reason = "terminated by operator"
+            if self.resume_from and checkpoint.get("_terminating"):
+                self._terminate_status = checkpoint.get("_terminate_status") or "terminated"
+                self._terminate_reason = checkpoint.get("_terminate_reason") or "terminated by operator"
+                self._terminate.set()
             self.human_inputs.clear()
 
             initial_hash = self.state.state_hash()
             if self.resume_from:
                 self.db.update_match(self.match_id, {
-                    "status": "running", "final_state": json.dumps(self.state.to_dict(), ensure_ascii=False),
+                    "status": "running", "final_state": raw,
                     "state_hash": initial_hash})
                 self.recorder.emit(E.E_MATCH_RESUMED, None, self.state.turn,
                                    {"state_hash": initial_hash,
@@ -373,6 +431,10 @@ class MatchRunner:
                 self.recorder.emit(E.E_MATCH_STARTED, None, 0,
                                    {"state_hash": initial_hash,
                                     "agents": list(self.state.agents.keys())})
+            if not self.resume_from:
+                self.protocol_metrics = {}
+                self._endpoint_failures = {}
+                self._checkpoint(None)
             self._start_energy_session()
             self._thread = threading.Thread(target=self._run, name=f"match-{self.match_id}",
                                             daemon=True)
@@ -383,7 +445,26 @@ class MatchRunner:
         with self._lock:
             if not self._thread or not self._thread.is_alive():
                 return {"error": "match is not running"}
+            if self._pause.is_set():
+                return {"ok": True, "status": "paused"}
             self._pause.set()
+        # Wait cleanly for any in-flight step to reach a consistent boundary
+        # so zero post-pause events or state mutations occur after pause() returns.
+        with self._step_cv:
+            if self._in_step:
+                self._step_cv.wait_for(lambda: not self._in_step, timeout=2.0)
+            if self._in_step:
+                self._pause_abort.set()
+                if self._active_pending is not None:
+                    try:
+                        self._active_pending.cancel()
+                    except Exception:
+                        pass
+                self._step_cv.wait_for(lambda: not self._in_step, timeout=2.0)
+        with self._lock:
+            if self.state and self.state.phase in ("completed", "terminated", "cancelled"):
+                self._pause.clear()
+                return {"error": f"match already {self.state.phase}"}
             if self.state:
                 self.state.phase = "paused"
                 self.db.update_match(self.match_id, {"status": "paused"})
@@ -399,16 +480,21 @@ class MatchRunner:
             if self.state:
                 self.state.phase = "running"
                 self.db.update_match(self.match_id, {"status": "running"})
+            self._pause_abort.clear()
             self._pause.clear()
             self.recorder.emit(E.E_MATCH_RESUMED, None, self.state.turn if self.state else 0,
                                {"state_hash": self.state.state_hash() if self.state else ""})
             return {"ok": True, "status": "running"}
 
-    def terminate(self, reason: str = "terminated by operator") -> dict:
+    def terminate(self, reason: str = "terminated by operator", status: str = "terminated") -> dict:
+        if status not in ("terminated", "cancelled"):
+            status = "terminated"
         with self._lock:
+            self._terminate_status = status
+            self._terminate_reason = reason or ("cancelled by operator" if status == "cancelled" else "terminated by operator")
             self._terminate.set()
             self._pause.clear()
-            return {"ok": True}
+            return {"ok": True, "status": status}
 
     def shutdown_drain(self, timeout: float = 5.0) -> dict:
         """D19 (v0.8.5): graceful-shutdown drain for one runner.
@@ -480,12 +566,20 @@ class MatchRunner:
         except Exception as exc:  # never leave a zombie match
             import traceback as _tb
             _tb.print_exc()
+            try:
+                if self.state and self.recorder:
+                    self._finish("terminated", f"conductor error: {exc}")
+                    return
+            except Exception:
+                pass
             if self.recorder:
                 self.recorder.emit(E.E_MATCH_TERMINATED, "system",
                                    self.state.turn if self.state else 0,
                                    {"reason": f"conductor error: {exc}",
+                                    "status": "terminated",
                                     "state_hash": self.state.state_hash() if self.state else ""})
             self.db.update_match(self.match_id, {"status": "terminated",
+                                                 "winner": "",
                                                  "finished_at": now_iso()})
 
     def _emit_provenance(self):
@@ -497,55 +591,101 @@ class MatchRunner:
         except Exception:
             pass
 
+    def _checkpoint(self, next_agent):
+        checkpoint = self.state.to_dict()
+        checkpoint.update(_next_agent=next_agent, _event_seq=self.recorder.seq,
+                          _terminating=self._terminate.is_set() and not self._stop.is_set(),
+                          _terminate_status=self._terminate_status,
+                          _terminate_reason=self._terminate_reason,
+                          _metrics=self.protocol_metrics, _failures=self._endpoint_failures)
+        self.db.update_match(self.match_id, {
+            "final_state": json.dumps(checkpoint, ensure_ascii=False),
+            "state_hash": self.state.state_hash()})
+
     def _loop(self):
+        if self._terminate.is_set() and not self._stop.is_set():
+            self._finish(self._terminate_status, self._terminate_reason)
+            return
         max_turns = self.state.max_turns
         schedule = {int(s.get("turn", 10**9)): s
                     for s in (self.effective_doc.get("rules", {}).get("event_schedule") or [])}
         first_turn = (self.state.turn + 1) if self.resume_from else 1
+        cursor = self._resume_index if self.resume_from else None
+        if cursor is not None:
+            first_turn = self.state.turn
+            if self._check_completion():
+                return
         for turn in range(first_turn, max_turns + 1):
             if self._stop.is_set():
                 return
             self._wait_if_paused()
-            if self._stop.is_set() or self._terminate.is_set():
-                self._finish("terminated", "terminated by operator")
+            if self._stop.is_set():
+                return
+            if self._terminate.is_set():
+                self._finish(self._terminate_status, self._terminate_reason)
                 return
             self.state.turn = turn
-            self.recorder.emit(E.E_TURN_STARTED, "system", turn,
-                               {"turn": turn, "state_hash": self.state.state_hash()})
-            if turn in schedule:
-                sched = schedule[turn]
-                # v0.8.4: apply_world_event returns the full Reducer.submit
-                # tuple (state, accepted, err, events) — the old 2-tuple unpack
-                # crashed the turn loop on every scheduled scenario event
-                # (e.g. hvgrd kiln_surge at turn 10).
-                _res = ACT.Reducer.apply_world_event(
-                    self.state, sched.get("kind", "scenery"),
-                    dict(sched.get("data") or {}))
-                self.state = _res[0]
-                self.recorder.emit(E.E_WORLD_EVENT, "system", turn, {
-                    "kind": sched.get("kind", "scenery"),
-                    "data": dict(sched.get("data") or {})})
-            for agent_id in self.rotation:
-                if self._stop.is_set():
-                    return
-                self._wait_if_paused()
-                if self._terminate.is_set():
-                    self._finish("terminated", "terminated by operator")
-                    return
-                agent = self.state.agents.get(agent_id)
-                if not agent or agent.status != "active":
-                    continue
-                if agent.actions_left <= 0:
-                    self.recorder.emit(E.E_AGENT_SUSPENDED, agent_id, turn,
-                                       {"reason": "action budget exhausted"})
-                    agent.status = "suspended"
-                    continue
-                self._step_agent(agent_id, turn)
-                self.db.update_match(self.match_id, {
-                    "final_state": json.dumps(self.state.to_dict(), ensure_ascii=False),
-                    "state_hash": self.state.state_hash()})
-                if self._check_completion():
-                    return
+            if cursor is None:
+                self.recorder.emit(E.E_TURN_STARTED, "system", turn,
+                                   {"turn": turn, "state_hash": self.state.state_hash()})
+                if turn in schedule:
+                    sched = schedule[turn]
+                    # v0.8.4: apply_world_event returns the full Reducer.submit
+                    # tuple (state, accepted, err, events) — the old 2-tuple unpack
+                    # crashed the turn loop on every scheduled scenario event
+                    # (e.g. hvgrd kiln_surge at turn 10).
+                    _res = ACT.Reducer.apply_world_event(
+                        self.state, sched.get("kind", "scenery"),
+                        dict(sched.get("data") or {}))
+                    self.state = _res[0]
+                    self.recorder.emit(E.E_WORLD_EVENT, "system", turn, {
+                        "kind": sched.get("kind", "scenery"),
+                        "data": dict(sched.get("data") or {})})
+            start_index = cursor or 0
+            cursor = None
+            for index in range(start_index, len(self.rotation)):
+                agent_id = self.rotation[index]
+                while True:
+                    if self._stop.is_set():
+                        return
+                    self._wait_if_paused()
+                    if self._stop.is_set():
+                        return
+                    if self._terminate.is_set():
+                        self._finish(self._terminate_status, self._terminate_reason)
+                        return
+                    agent = self.state.agents.get(agent_id)
+                    if not agent or agent.status != "active":
+                        break
+                    if agent.actions_left <= 0:
+                        self.recorder.emit(E.E_AGENT_SUSPENDED, agent_id, turn,
+                                           {"reason": "action budget exhausted"})
+                        agent.status = "suspended"
+                        break
+                    with self._step_cv:
+                        self._in_step = True
+                    try:
+                        completed = self._step_agent(agent_id, turn)
+                    finally:
+                        with self._step_cv:
+                            self._in_step = False
+                            self._active_pending = None
+                            self._step_cv.notify_all()
+                    if completed == "paused":
+                        self._checkpoint(index)
+                        self._wait_if_paused()
+                        continue
+                    self._checkpoint(index if completed is False else index + 1)
+                    if self._stop.is_set():
+                        return
+                    if self._terminate.is_set():
+                        self._finish(self._terminate_status, self._terminate_reason)
+                        return
+                    if self._check_completion():
+                        return
+                    break
+            if turn == max_turns:
+                break
             active = [a for a in self.state.agents.values() if a.status == "active"]
             if not active:
                 self._finish("completed", "all agents suspended or out of budget")
@@ -553,7 +693,7 @@ class MatchRunner:
             if self.turn_delay_ms:
                 end = time.monotonic() + self.turn_delay_ms / 1000.0
                 while time.monotonic() < end:
-                    if self._stop.is_set() or self._terminate.is_set():
+                    if self._stop.is_set() or self._terminate.is_set() or self._pause.is_set():
                         break
                     time.sleep(0.05)
         self._finish("completed", "max turns reached")
@@ -735,7 +875,9 @@ class MatchRunner:
             agent_id=agent_id, endpoint=endpoint, adapter=adapter,
             binding=binding, messages=messages, turn=turn, gen_params=gen_limit)
         if status == "cancelled":
-            return
+            return False
+        if status == "paused":
+            return "paused"
         if status == "error":
             e = result
             kind = getattr(e, "kind", "error")
@@ -791,6 +933,9 @@ class MatchRunner:
                 self.recorder.emit(E.E_WORLD_EVENT, "system", turn,
                                    {"kind": "budget_overshoot", "data": {
                                        "agent_id": agent_id, **budget_payload["overshoot"]}})
+        cfg_model = binding.get("model") or ""
+        srv_model = result.get("model") or ""
+        id_status, id_mismatch = _classify_model_identity(cfg_model, srv_model)
         self.recorder.emit(E.E_MODEL_RESPONSE, agent_id, turn, {
             "text": truncate(result.get("text", ""), 4000),
             "reasoning_present": bool(result.get("reasoning")),
@@ -799,7 +944,11 @@ class MatchRunner:
             "latency_ms": latency_ms,
             "queue_wait_ms": queue_wait_ms,
             "finish_reason": result.get("finish_reason"),
-            "model": result.get("model") or binding.get("model"),
+            "model": srv_model or cfg_model,
+            "configured_model": cfg_model,
+            "served_model": srv_model,
+            "model_identity_status": id_status,
+            "model_identity_mismatch": id_mismatch,
         })
 
         if agent.token_budget and agent.tokens_used > agent.token_budget:
@@ -810,10 +959,11 @@ class MatchRunner:
             return
 
         proto_cfg = binding.get("protocol") or "auto"
-        parsed, err, detected = parse_with_protocol(result.get("text", ""), proto_cfg)
+        action_response = _action_response_text(result, proto_cfg)
+        parsed, err, detected = parse_with_protocol(action_response, proto_cfg)
         self._emit_protocol_parse(agent_id, turn, proto_cfg, detected,
                                   parsed is not None, err,
-                                  result.get("text", ""), result.get("usage") or {},
+                                  action_response, result.get("usage") or {},
                                   latency_ms)
         if parsed is None:
             # record the failure BEFORE the corrective retry: every unparseable
@@ -823,8 +973,7 @@ class MatchRunner:
                 "reason": f"unparseable response ({detected}): {err}",
                 "configured_protocol": proto_cfg, "detected_protocol": detected,
                 "state_hash": self.state.state_hash()})
-            self._retry_once(agent_id, turn, endpoint, adapter, binding, messages, err)
-            return
+            return self._retry_once(agent_id, turn, endpoint, adapter, binding, messages, err)
         self._finalize_action(agent_id, agent, turn, parsed, policy=policy)
 
     def _emit_protocol_parse(self, agent_id: str, turn: int, configured: str,
@@ -861,9 +1010,13 @@ class MatchRunner:
         respecting), then submits through the Meridian Reducer. Protocol
         adapters cannot bypass permissions, partitions, budgets, evidence or
         Witness recording; submitted-vs-resolved identifiers are recorded."""
-        if parsed.note:
-            append_note(agent, policy or self.memories.get(agent_id)
-                        or MemoryPolicy(), turn, parsed.note)
+        mem_policy = policy or self.memories.get(agent_id) or MemoryPolicy()
+        if parsed.note and append_note(agent, mem_policy, turn, parsed.note):
+            self.recorder.emit(E.E_NOTE_APPENDED, agent_id, turn, {
+                "note": parsed.note,
+                "max_entries": mem_policy.notebook_max_entries,
+                "max_chars": mem_policy.notebook_max_chars,
+            })
         if parsed.say:
             self.recorder.emit(E.E_AGENT_COMMUNICATION, agent_id, turn,
                                {"kind": "statement", "text": parsed.say})
@@ -971,10 +1124,13 @@ class MatchRunner:
         t0 = time.monotonic()
         queue_wait_ms = round(ticket["wait_s"] * 1000, 1)
         try:
-            fut = executor.submit(adapter.complete, endpoint, binding.get("model") or "",
+            pending = PendingRequest()
+            self._active_pending = pending
+            fut = executor.submit(pending.run, adapter.complete, endpoint, binding.get("model") or "",
                                   messages, request_params,
                                   timeout=self.request_timeout)
         except Exception:
+            self._active_pending = None
             executor.shutdown(wait=False, cancel_futures=True)
             with self._workers_lock:
                 if executor in self._workers:
@@ -991,18 +1147,28 @@ class MatchRunner:
         fut.add_done_callback(release_when_done)
         effective_timeout = request_params.get("timeout") or (endpoint.get("params") or {}).get("timeout") or self.request_timeout
         poll_deadline = t0 + float(effective_timeout) + 5.0
+        pause_abort_ev = getattr(self, "_pause_abort", None)
         try:
             while True:
                 if self._stop.is_set() or self._terminate.is_set():
                     return ("cancelled", None, None, queue_wait_ms)
+                if pause_abort_ev is not None and pause_abort_ev.is_set():
+                    return ("paused", None, None, queue_wait_ms)
                 if time.monotonic() > poll_deadline:
                     return ("error", AdapterError(
                         f"inference exceeded {self.request_timeout}s wall clock",
                         kind="timeout"), None, queue_wait_ms)
                 done, _ = concurrent.futures.wait([fut], timeout=0.2)
                 if done:
+                    if self._stop.is_set() or self._terminate.is_set():
+                        return ("cancelled", None, None, queue_wait_ms)
+                    if pause_abort_ev is not None and pause_abort_ev.is_set():
+                        return ("paused", None, None, queue_wait_ms)
                     try:
                         result = fut.result(timeout=0)
+                        visible = answer_text(result.get("text") or "")
+                        if visible != result.get("text", ""):
+                            result = {**result, "text": visible, "reasoning": True}
                         return ("ok", result, round((time.monotonic() - t0) * 1000),
                                 queue_wait_ms)
                     except AdapterError as e:
@@ -1011,6 +1177,9 @@ class MatchRunner:
                         return ("error", AdapterError(str(e), kind="error"), None,
                                 queue_wait_ms)
         finally:
+            self._active_pending = None
+            if not fut.done():
+                pending.cancel()
             executor.shutdown(wait=False, cancel_futures=True)
 
     def drain_workers(self, timeout: float = 5.0) -> dict:
@@ -1110,8 +1279,12 @@ class MatchRunner:
             "participant_id": binding.get("participant_id"),
             "queue_wait_ms": 0,
         })
-        if parsed.note:
-            append_note(agent, policy, turn, parsed.note)
+        if parsed.note and append_note(agent, policy, turn, parsed.note):
+            self.recorder.emit(E.E_NOTE_APPENDED, agent_id, turn, {
+                "note": parsed.note,
+                "max_entries": policy.notebook_max_entries,
+                "max_chars": policy.notebook_max_chars,
+            })
         if parsed.say:
             self.recorder.emit(E.E_AGENT_COMMUNICATION, agent_id, turn,
                                {"kind": "statement", "text": parsed.say})
@@ -1371,11 +1544,15 @@ class MatchRunner:
             self.recorder.emit(E.E_BELIEF_UPDATED, agent_id, turn,
                                {"beliefs": [{"text": b.get("text"),
                                              "confidence": b.get("confidence"),
-                                             "based_on": b.get("based_on") or []}
+                                             "based_on": b.get("based_on") or [],
+                                             "target": b.get("target") or "",
+                                             "assertion": b.get("assertion") or ""}
                                             for b in parsed.beliefs]})
             changed = True
         if parsed.priorities:
             agent.last_note = (agent.last_note + " || priorities: " + parsed.priorities)[:500]
+            self.recorder.emit(E.E_PRIORITIES_UPDATED, agent_id, turn,
+                               {"priorities": str(parsed.priorities)[:300]})
             changed = True
         _ = changed
         return
@@ -1445,11 +1622,21 @@ class MatchRunner:
             binding=binding, messages=retry_messages, turn=turn,
             gen_params=_gen_limit)
         if status == "cancelled":
-            return
+            return False
+        if status == "paused":
+            return "paused"
         if status == "error":
+            e = result
+            kind = getattr(e, "kind", "error")
+            fault_domain = "model" if kind in MODEL_FAULT_KINDS else \
+                ("scheduling" if kind == "scheduler_backpressure" else
+                 "endpoint/adapter/transport")
             self.recorder.emit(E.E_MODEL_ERROR, agent_id, turn, {
-                "kind": getattr(result, "kind", "error"), "error": str(result),
-                "retry": True})
+                "kind": kind, "status": getattr(e, "status", None),
+                "error": str(e), "retry": True,
+                "endpoint_id": binding.get("endpoint_id"),
+                "model": binding.get("model"),
+                "fault_domain": fault_domain})
             return
         usage = result.get("usage") or {}
         agent = self.state.agents[agent_id]
@@ -1464,17 +1651,25 @@ class MatchRunner:
         if _gen_limit and verified and int(usage.get("completion_tokens") or 0) > next(iter(_gen_limit.values())):
             budget["overshoot"] = {"limit": next(iter(_gen_limit.values())),
                                    "reported_tokens": usage["completion_tokens"]}
+        cfg_model = binding.get("model") or ""
+        srv_model = result.get("model") or ""
+        id_status, id_mismatch = _classify_model_identity(cfg_model, srv_model)
         self.recorder.emit(E.E_MODEL_RESPONSE, agent_id, turn, {
             "text": truncate(result.get("text", ""), 4000),
             "reasoning_present": bool(result.get("reasoning")),
             "usage": usage, "budget": budget, "latency_ms": latency_ms,
             "finish_reason": result.get("finish_reason"),
-            "model": result.get("model") or binding.get("model")})
+            "model": srv_model or cfg_model,
+            "configured_model": cfg_model,
+            "served_model": srv_model,
+            "model_identity_status": id_status,
+            "model_identity_mismatch": id_mismatch})
         proto_cfg = (binding or {}).get("protocol") or "auto"
-        parsed, err2, detected = parse_with_protocol(result.get("text", ""), proto_cfg)
+        action_response = _action_response_text(result, proto_cfg)
+        parsed, err2, detected = parse_with_protocol(action_response, proto_cfg)
         self._emit_protocol_parse(agent_id, turn, proto_cfg, detected,
                                   parsed is not None, err2,
-                                  result.get("text", ""), result.get("usage") or {},
+                                  action_response, result.get("usage") or {},
                                   latency_ms, retry=True)
         if parsed is None:
             self.recorder.emit(E.E_ACTION_REJECTED, agent_id, turn,
@@ -1504,24 +1699,26 @@ class MatchRunner:
             if done:
                 self._finish("completed", reason, winner or None)
                 return True
-        if self.state.turn >= self.state.max_turns:
-            self._finish("completed", "max turns reached")
-            return True
         return False
 
     def _finish(self, status: str, reason: str, winner: Optional[str] = None):
         with self._lock:
-            if self.state.phase in ("completed", "terminated"):
+            if self.state.phase in ("completed", "terminated", "cancelled"):
                 return
+            if status in ("terminated", "cancelled"):
+                self._checkpoint(None)
             self.state.phase = status
             self.state.completion_reason = reason
             teams = self.state.teams or {}
-            if winner:
+            if status != "completed":
+                self.state.winner = ""
+            elif winner:
                 self.state.winner = winner
             else:
                 # early-completion wins come from mode; otherwise highest team total
                 report = scoring.evaluate(self._events_for_scoring(), self.state.to_dict(),
-                                          self.constitution, max_turns=self.state.max_turns)
+                                          {**self.constitution, "draw_bonus": 0},
+                                          max_turns=self.state.max_turns)
                 totals = {t: v["total"] for t, v in (report.get("teams") or {}).items()}
                 if totals:
                     best = max(totals.values())
@@ -1530,7 +1727,8 @@ class MatchRunner:
             final_hash = self.state.state_hash()
             self.recorder.emit(E.E_MATCH_COMPLETED if status == "completed"
                                else E.E_MATCH_TERMINATED, "system", self.state.turn,
-                               {"reason": reason, "winner": self.state.winner,
+                               {"reason": reason, "status": status,
+                                "winner": self.state.winner,
                                 "state_hash": final_hash})
             self._emit_final_scores()
             self._propose_lessons()
@@ -1739,6 +1937,8 @@ class MatchRunner:
                 for ag in self.state.agents.values():
                     if ag.status == "active":
                         ag.status = "suspended"
+                        self.recorder.emit(E.E_AGENT_SUSPENDED, ag.id, self.state.turn,
+                                           {"reason": "energy budget exhausted"})
         except Exception:
             pass
 

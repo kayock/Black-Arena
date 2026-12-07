@@ -31,16 +31,17 @@ class MemoryPolicy:
         return MemoryPolicy(cfg)
 
 
-def append_note(agent_state, policy: MemoryPolicy, turn: int, note: str):
+def append_note(agent_state, policy: MemoryPolicy, turn: int, note: str) -> bool:
     """Apply a parsed note to the agent's match-local notebook (in engine state)."""
     if not policy.match_local or not note:
-        return
+        return False
     text = note.strip()[:policy.notebook_max_chars]
     if not text:
-        return
+        return False
     agent_state.notebook.append({"turn": turn, "text": text})
     while len(agent_state.notebook) > policy.notebook_max_entries:
         agent_state.notebook.pop(0)
+    return True
 
 
 def effective_lessons(all_lessons: list, policy: MemoryPolicy) -> list:

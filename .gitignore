@@ -16,6 +16,13 @@ venv/
 credentials*
 private/
 research_private/
+*.token
+*lan_token*
+lan_audit.jsonl
+dist/
+release/
+*.bak
+.DS_Store
 # Local verification artifacts (safe to keep locally; not for public push)
 docs/screenshots-v081/*.png.bak
 *.sqlite

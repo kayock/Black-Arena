@@ -402,42 +402,31 @@ class OpenAIToolCallAdapter(_ToolCallAdapterBase):
         return tool is not None
 
     def _extract_tool_args(self, obj: dict):
-        calls = obj.get("tool_calls")
-        if isinstance(calls, list) and calls and isinstance(calls[0], dict):
-            fn = calls[0].get("function") or {}
-            args = fn.get("arguments")
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    args = None
-            return (fn.get("name") if isinstance(fn.get("name"), str) else None,
-                    args if isinstance(args, dict) else {})
-        name = obj.get("name")
-        args = obj.get("arguments")
+        if "tool_calls" in obj:
+            calls = obj["tool_calls"]
+            if not isinstance(calls, list) or len(calls) != 1 or not isinstance(calls[0], dict):
+                return None, {}
+            fn = calls[0].get("function")
+        else:
+            fn = obj if "name" in obj else obj.get("function")
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str):
+            return None, {}
+        args = fn.get("arguments", {})
         if isinstance(args, str):
             try:
                 args = json.loads(args)
             except json.JSONDecodeError:
-                args = None
-        if isinstance(name, str):
-            return name, (args if isinstance(args, dict) else {})
-        # {"function": {...}} single-call shape
-        fn = obj.get("function")
-        if isinstance(fn, dict) and isinstance(fn.get("name"), str):
-            args = fn.get("arguments")
-            if isinstance(args, str):
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    args = None
-            return fn["name"], (args if isinstance(args, dict) else {})
-        return None, {}
+                return None, {}
+        if not isinstance(args, dict):
+            return None, {}
+        return fn["name"], args
 
     def instruction_hint(self) -> str:
         return _openai_hint_text()
 
     def _no_tool_reason(self, obj: dict) -> str:
+        if "tool_calls" in obj:
+            return "expected exactly one tool call with a function name and object arguments"
         keys = sorted(obj.keys())
         return ("no tool_calls/name field found — native tool-calling responses "
                 f"must carry tool_calls or {{name, arguments}}; received keys: {keys}")
@@ -511,6 +500,8 @@ def parse_with_protocol(text: str,
     Returns (parsed_action | None, error | None, detected_protocol_name).
     The detected protocol is the adapter that actually produced the action
     ('none' when parsing failed)."""
+    from .parser import answer_text
+    text = answer_text(text or "")
     ad = REGISTRY.get(protocol or "auto")
     if ad is None:
         return None, f"unknown action protocol '{protocol}'", "none"

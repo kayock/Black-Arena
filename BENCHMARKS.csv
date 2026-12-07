@@ -1,0 +1,15 @@
+run,status,seconds,requests,errors,accepted,rejected,tokens,median_ms,p95_ms,max_ms,queue_max_ms,peak_rss_kib,peak_db_bytes,winner
+b12/endurance-2-12,completed,82.19,24,0,24,0,29302,2947.0,4720,6355,0.0,38624,4750840,purple
+bcancel/cancel-2-2,terminated,0.29,1,0,0,0,0,,,,,36692,1400616,purple
+brecover/recover-2-2,completed,52.23,4,1,3,0,3808,22149,24651,24651,20.1,37112,1750816,purple
+bdist/dist-3-1,completed,210.18,4,0,3,1,5776,47145.0,85976,85976,0.0,36816,1775536,orange
+ccancel/cancel-2-2,terminated,0.29,1,0,0,0,0,,,,,36660,1400616,
+crecover/recover-2-2,completed,112.97,4,1,3,0,3808,27567,59327,59327,20.1,37064,1771416,purple
+cdist/dist-3-1,completed,42.11,3,0,2,1,4042,16518,17132,17132,0.0,36836,1693136,orange
+swap/swap-3-1,completed,118.14,3,0,3,0,4056,43036,56067,56067,0.0,36800,1730216,orange
+final/endurance-2-100,completed,571.86,200,0,200,0,244198,2353.5,5996,8081,0.1,50044,8191648,purple
+final/endurance-2-12,completed,220.63,24,0,24,0,29302,4177.5,25120,28423,0.0,39124,4771296,purple
+final/endurance-2-25,completed,122.8,50,0,50,0,61048,2335.0,2542,2635,0.0,40376,5287512,purple
+final/endurance-2-50,completed,298.28,100,0,100,0,122098,2349.5,3676,24255,0.0,43308,6188656,purple
+final/parallel,completed,26.18,6,0,6,0,7324,4424.5,4672,4672,23.1,,,purple
+restart/endurance-2-3,completed,60.95,7,0,6,0,7324,4737.5,22033,22033,0.0,35296,1303336,purple

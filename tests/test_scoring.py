@@ -167,3 +167,14 @@ class TestEvidenceScoring(BaseTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+def test_outcome_and_elapsed_protection():
+    state = build_initial_state(validate_scenario(make_scenario_doc()), "m").to_dict()
+    state.update(phase="completed", winner="orange", turn=2)
+    scores = scoring.evaluate([], state, CON, 12)["agents"]
+    assert scores["purple_guard"]["weighted"]["outcome"] == 0
+    assert scores["purple_guard"]["raw"]["protected_turns"] == 2
+    state["winner"] = ""
+    assert scoring.evaluate([], state, CON, 12)["agents"]["purple_guard"]["weighted"]["outcome"] == 5
+    state["phase"] = "terminated"
+    assert scoring.evaluate([], state, CON, 12)["agents"]["purple_guard"]["weighted"]["outcome"] == 0

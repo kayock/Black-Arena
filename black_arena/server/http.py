@@ -41,6 +41,9 @@ class AppContext:
         self.research_active = set()
         self.tournament_lock = threading.Lock()
         self.tournament_workers = {}
+        self.campaign_lock = threading.Lock()
+        self.campaign_workers = {}
+        self.lan_policy = None
         self.shutting_down = threading.Event()
 
     def start_research_match(self, runner):
@@ -70,23 +73,56 @@ class AppContext:
             return self.runners.get(match_id)
 
 
+LAN_INDEX_HTML = """<!DOCTYPE html>
+<meta charset="utf-8">
+<title>Black Arena LAN Operational Surface</title>
+<h1>Black Arena {version}</h1>
+<p>Scoped LAN operational and read API. The full local command center stays on loopback.</p>
+<ul>
+<li><a href="/api/health">/api/health</a></li>
+<li><a href="/api/seasons">/api/seasons</a></li>
+<li><a href="/api/tournaments">/api/tournaments</a></li>
+<li><a href="/api/matches">/api/matches</a></li>
+<li><a href="/api/campaigns">/api/campaigns</a></li>
+</ul>
+"""
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "BlackArena"
     ctx: AppContext = None     # set by serve()
+    lan_policy = None          # optional LanPolicy when bound on LAN surface
 
     # ------------------------------------------------------------ plumbing
     def log_message(self, fmt, *args):
         pass  # keep the command center quiet; errors surface in the UI
 
-    def _send_json(self, status: int, obj):
+    def _send_json(self, status: int, obj, extra_headers: dict = None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(hk, str(hv))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _send_html(self, status: int, html: str, extra_headers: dict = None):
+        body = html.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(hk, str(hv))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def _read_body(self):
         try:
@@ -137,6 +173,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._route("GET")
 
+    def do_HEAD(self):
+        self._route("HEAD")
+
     def do_POST(self):
         self._route("POST")
 
@@ -151,12 +190,47 @@ class Handler(BaseHTTPRequestHandler):
 
     def _route(self, method: str):
         path, _, query_s = self.path.partition("?")
+        policy = self.lan_policy or getattr(self.ctx, "lan_policy", None)
+        auth_info = None
+        extra_headers = {}
         try:
-            if self.ctx.shutting_down.is_set() and method != "GET":
+            if policy is not None:
+                auth_info = policy.authorize(
+                    self.client_address[0],
+                    self.headers.get("Host") or "",
+                    method,
+                    path,
+                    headers=dict(self.headers.items()),
+                )
+                extra_headers["X-Black-Arena-Access"] = (
+                    "scoped-operational" if auth_info["tier"] == "operational" else "read-only"
+                )
+                extra_headers["X-Black-Arena-Operation"] = auth_info["operation"]
+                if not auth_info["allowed"]:
+                    self._send_json(auth_info["status"], auth_info["body"], extra_headers=extra_headers)
+                    return
+
+            if self.ctx.shutting_down.is_set() and method not in ("GET", "HEAD"):
                 raise ApiError(503, "application shutting down")
             # SSE stream
-            if method == "GET" and path.startswith("/api/events/stream"):
+            if method in ("GET", "HEAD") and path.startswith("/api/events/stream"):
                 self._serve_sse(query_s)
+                return
+            # LAN index card (do not expose full local admin UI over LAN)
+            if policy is not None and not path.startswith("/api/"):
+                if path in ("/", "/index.html") and method in ("GET", "HEAD"):
+                    self._send_html(
+                        200,
+                        LAN_INDEX_HTML.format(version=self.ctx.version),
+                        extra_headers=extra_headers,
+                    )
+                    if auth_info is not None:
+                        policy.record_audit(
+                            self.client_address[0], auth_info["token_id"],
+                            method, path, auth_info["operation"], auth_info["target"], 200,
+                        )
+                    return
+                self._send_json(403, {"error": "forbidden on LAN surface"}, extra_headers=extra_headers)
                 return
             # static frontend
             if not path.startswith("/api/"):
@@ -172,12 +246,26 @@ class Handler(BaseHTTPRequestHandler):
                 query[unquote_plus(k)] = unquote_plus(v)
 
             body = self._read_body() if method in ("POST", "PUT") else {}
-            query["_headers"] = {k.lower(): v for k, v in self.headers.items()}
-            status, obj = dispatch(self.ctx, method, path, query, body)
-            self._send_json(status, obj)
+            # Strip operational auth secrets before dispatching so no handler or log can leak them
+            raw_headers = {k.lower(): v for k, v in self.headers.items()
+                           if k.lower() not in ("authorization", "x-black-arena-token")}
+            query["_headers"] = raw_headers
+            dispatch_method = "GET" if method == "HEAD" else method
+            status, obj = dispatch(self.ctx, dispatch_method, path, query, body)
+            if policy is not None and auth_info is not None:
+                policy.record_audit(
+                    self.client_address[0], auth_info["token_id"],
+                    method, path, auth_info["operation"], auth_info["target"], status,
+                )
+            self._send_json(status, obj, extra_headers=extra_headers)
         except ApiError as e:
+            if policy is not None and auth_info is not None:
+                policy.record_audit(
+                    self.client_address[0], auth_info["token_id"],
+                    method, path, auth_info["operation"], auth_info["target"], e.status,
+                )
             try:
-                self._send_json(e.status, {"error": e.message})
+                self._send_json(e.status, {"error": e.message}, extra_headers=extra_headers)
             except (BrokenPipeError, ConnectionResetError):
                 pass
         except (BrokenPipeError, ConnectionResetError):
@@ -185,8 +273,14 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # last-resort guard
             import traceback
             traceback.print_exc()
+            if policy is not None and auth_info is not None:
+                policy.record_audit(
+                    self.client_address[0], auth_info["token_id"],
+                    method, path, auth_info["operation"], auth_info["target"], 500,
+                )
             try:
-                self._send_json(500, {"error": "internal server error; see server log"})
+                self._send_json(500, {"error": "internal server error; see server log"},
+                                extra_headers=extra_headers)
             except Exception:
                 pass
 
@@ -211,6 +305,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "keep-alive")
             self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+            if self.command == "HEAD":
+                self.close_connection = True
+                return
             if match_id:
                 try:
                     rows = self.ctx.db.get_events(match_id, since_seq=max(0, since))
@@ -275,7 +372,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        self.wfile.write(data)
+        if self.command != "HEAD":
+            self.wfile.write(data)
 
 
 class Server(ThreadingHTTPServer):
@@ -316,7 +414,7 @@ class Server(ThreadingHTTPServer):
             return len(self._requests)
 
 
-def serve(ctx: AppContext, host: str, port: int) -> Server:
-    handler = type("BoundHandler", (Handler,), {"ctx": ctx})
+def serve(ctx: AppContext, host: str, port: int, lan_policy=None) -> Server:
+    handler = type("BoundHandler", (Handler,), {"ctx": ctx, "lan_policy": lan_policy})
     httpd = Server((host, port), handler)
     return httpd

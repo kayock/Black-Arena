@@ -1,0 +1,285 @@
+{
+  "bridge_target": "Samwise MCP Bridge (Windows)",
+  "adapter_version_target": "Black Arena >= 1.1.0",
+  "notes": "Read/probe tools do not mutate state or load/switch models. Operational lifecycle tools require bridge approval and carry X-Black-Arena-Operation / X-Black-Arena-Target headers.",
+  "tools": [
+    {
+      "name": "black_arena_get_capabilities",
+      "method": "GET",
+      "path": "/api/capabilities",
+      "auth_tier": "operational",
+      "operation": "capabilities.read",
+      "target": "system",
+      "bridge_approval": "read_only",
+      "description": "Discover Black Arena capabilities, supported game modes, formats, protocols, turn limits, and unsupported operations."
+    },
+    {
+      "name": "black_arena_list_modes",
+      "method": "GET",
+      "path": "/api/modes",
+      "auth_tier": "operational",
+      "operation": "modes.read",
+      "target": "modes",
+      "bridge_approval": "read_only",
+      "description": "List available game modes and objective types."
+    },
+    {
+      "name": "black_arena_list_providers",
+      "method": "GET",
+      "path": "/api/providers",
+      "auth_tier": "operational",
+      "operation": "providers.read",
+      "target": "providers",
+      "query_params": ["refresh", "kind", "enabled", "reachable", "fixture", "q", "limit", "offset"],
+      "bridge_approval": "read_only",
+      "description": "Inspect registered model providers (reachable, compatible, stored_model_ids, loaded_model_ids, configured_models) without loading or switching host models."
+    },
+    {
+      "name": "black_arena_list_models",
+      "method": "GET",
+      "path": "/api/models",
+      "auth_tier": "operational",
+      "operation": "models.read",
+      "target": "models",
+      "query_params": ["refresh", "provider_id", "kind", "available_only", "loaded_only", "q", "limit", "offset"],
+      "bridge_approval": "read_only",
+      "description": "List models across providers, distinguishing configured, stored, loaded, and reachable/available model identities."
+    },
+    {
+      "name": "black_arena_list_scenarios",
+      "method": "GET",
+      "path": "/api/scenarios",
+      "auth_tier": "operational",
+      "operation": "scenarios.read",
+      "target": "scenarios",
+      "query_params": ["mode", "builtin", "q", "limit", "offset"],
+      "bridge_approval": "read_only",
+      "description": "List available Black Arena scenarios with optional filtering and pagination."
+    },
+    {
+      "name": "black_arena_get_scenario",
+      "method": "GET",
+      "path": "/api/scenarios/{scenario_id}",
+      "auth_tier": "operational",
+      "operation": "scenarios.read",
+      "target": "{scenario_id}",
+      "bridge_approval": "read_only",
+      "description": "Retrieve full definition, topology, default max_turns, roles, and constitution for one scenario."
+    },
+    {
+      "name": "black_arena_list_rosters",
+      "method": "GET",
+      "path": "/api/rosters",
+      "auth_tier": "operational",
+      "operation": "rosters.read",
+      "target": "rosters",
+      "query_params": ["team", "q", "limit", "offset"],
+      "bridge_approval": "read_only",
+      "description": "List saved team rosters usable in matches and tournaments."
+    },
+    {
+      "name": "black_arena_validate_match",
+      "method": "POST",
+      "path": "/api/matches/validate",
+      "auth_tier": "operational",
+      "operation": "match.validate",
+      "target": "config",
+      "bridge_approval": "read_probe",
+      "description": "Validate match configuration (scenario, mode, roster, models, budgets, max_turns in [1, 400]) without creating a match."
+    },
+    {
+      "name": "black_arena_preflight",
+      "method": "POST",
+      "path": "/api/preflight",
+      "auth_tier": "operational",
+      "operation": "competition.preflight",
+      "target": "config",
+      "bridge_approval": "read_probe",
+      "description": "Run preflight connectivity and integrity validation, returning a configuration fingerprint required to create a live match."
+    },
+    {
+      "name": "black_arena_create_match",
+      "method": "POST",
+      "path": "/api/matches",
+      "auth_tier": "operational",
+      "operation": "match.create",
+      "target": "matches",
+      "idempotent": true,
+      "bridge_approval": "approval_required",
+      "description": "Create a validated competition match bound to preflight_fingerprint; send Idempotency-Key to prevent duplicate submissions."
+    },
+    {
+      "name": "black_arena_start_match",
+      "method": "POST",
+      "path": "/api/matches/{match_id}/start",
+      "auth_tier": "operational",
+      "operation": "match.start",
+      "target": "{match_id}",
+      "bridge_approval": "approval_required",
+      "description": "Start a created or interrupted match asynchronously."
+    },
+    {
+      "name": "black_arena_get_match_progress",
+      "method": "GET",
+      "path": "/api/matches/{match_id}/progress",
+      "auth_tier": "public_read",
+      "operation": "match.progress",
+      "target": "{match_id}",
+      "bridge_approval": "read_only",
+      "description": "Retrieve live round progress, agent budgets/statuses, and provisional/final score summary."
+    },
+    {
+      "name": "black_arena_pause_match",
+      "method": "POST",
+      "path": "/api/matches/{match_id}/pause",
+      "auth_tier": "operational",
+      "operation": "match.pause",
+      "target": "{match_id}",
+      "bridge_approval": "approval_required",
+      "description": "Pause a running match cleanly at the next safe step boundary."
+    },
+    {
+      "name": "black_arena_resume_match",
+      "method": "POST",
+      "path": "/api/matches/{match_id}/resume",
+      "auth_tier": "operational",
+      "operation": "match.resume",
+      "target": "{match_id}",
+      "bridge_approval": "approval_required",
+      "description": "Resume a paused match."
+    },
+    {
+      "name": "black_arena_cancel_match",
+      "method": "POST",
+      "path": "/api/matches/{match_id}/cancel",
+      "auth_tier": "operational",
+      "operation": "match.cancel",
+      "target": "{match_id}",
+      "bridge_approval": "approval_required",
+      "description": "Cancel an active or pending match; preserves partial provisional scores with no winner."
+    },
+    {
+      "name": "black_arena_get_match_results",
+      "method": "GET",
+      "path": "/api/matches/{match_id}/results",
+      "auth_tier": "public_read",
+      "operation": "match.results",
+      "target": "{match_id}",
+      "bridge_approval": "read_only",
+      "description": "Retrieve structured final/provisional match results, action/error metrics, model identities, replay verification, and result trustworthiness."
+    },
+    {
+      "name": "black_arena_verify_replay",
+      "method": "GET",
+      "path": "/api/matches/{match_id}/replay",
+      "auth_tier": "public_read",
+      "operation": "match.replay",
+      "target": "{match_id}",
+      "query_params": ["states"],
+      "bridge_approval": "read_only",
+      "description": "Verify both Witness event hash-chain integrity (log_integrity) and deterministic state replay reproducibility (replay_integrity); pass states=0 for compact verification without per-turn snapshots."
+    },
+    {
+      "name": "black_arena_create_tournament",
+      "method": "POST",
+      "path": "/api/tournaments",
+      "auth_tier": "operational",
+      "operation": "tournament.create",
+      "target": "tournaments",
+      "idempotent": true,
+      "bridge_approval": "approval_required",
+      "description": "Create a bracket tournament across saved roster competitors; supports Idempotency-Key."
+    },
+    {
+      "name": "black_arena_start_tournament",
+      "method": "POST",
+      "path": "/api/tournaments/{tournament_id}/start",
+      "auth_tier": "operational",
+      "operation": "tournament.start",
+      "target": "{tournament_id}",
+      "bridge_approval": "approval_required",
+      "description": "Start background bracket progression for a tournament."
+    },
+    {
+      "name": "black_arena_get_tournament",
+      "method": "GET",
+      "path": "/api/tournaments/{tournament_id}",
+      "auth_tier": "public_read",
+      "operation": "tournament.read",
+      "target": "{tournament_id}",
+      "bridge_approval": "read_only",
+      "description": "Retrieve tournament metadata, bracket rounds, and authoritative standings."
+    },
+    {
+      "name": "black_arena_cancel_tournament",
+      "method": "POST",
+      "path": "/api/tournaments/{tournament_id}/cancel",
+      "auth_tier": "operational",
+      "operation": "tournament.cancel",
+      "target": "{tournament_id}",
+      "bridge_approval": "approval_required",
+      "description": "Cancel a tournament and any active or pending bracket matches."
+    },
+    {
+      "name": "black_arena_create_campaign",
+      "method": "POST",
+      "path": "/api/campaigns",
+      "auth_tier": "operational",
+      "operation": "campaign.create",
+      "target": "campaigns",
+      "idempotent": true,
+      "bridge_approval": "approval_required",
+      "description": "Create a multi-round persistent campaign; supports Idempotency-Key."
+    },
+    {
+      "name": "black_arena_start_campaign",
+      "method": "POST",
+      "path": "/api/campaigns/{campaign_id}/start",
+      "auth_tier": "operational",
+      "operation": "campaign.start",
+      "target": "{campaign_id}",
+      "bridge_approval": "approval_required",
+      "description": "Start asynchronous campaign round progression."
+    },
+    {
+      "name": "black_arena_pause_campaign",
+      "method": "POST",
+      "path": "/api/campaigns/{campaign_id}/pause",
+      "auth_tier": "operational",
+      "operation": "campaign.pause",
+      "target": "{campaign_id}",
+      "bridge_approval": "approval_required",
+      "description": "Pause a running campaign at its next round checkpoint."
+    },
+    {
+      "name": "black_arena_resume_campaign",
+      "method": "POST",
+      "path": "/api/campaigns/{campaign_id}/resume",
+      "auth_tier": "operational",
+      "operation": "campaign.resume",
+      "target": "{campaign_id}",
+      "bridge_approval": "approval_required",
+      "description": "Resume a paused campaign (pass autostart: true to resume background worker immediately)."
+    },
+    {
+      "name": "black_arena_cancel_campaign",
+      "method": "POST",
+      "path": "/api/campaigns/{campaign_id}/cancel",
+      "auth_tier": "operational",
+      "operation": "campaign.cancel",
+      "target": "{campaign_id}",
+      "bridge_approval": "approval_required",
+      "description": "Cancel a campaign and any active campaign match."
+    },
+    {
+      "name": "black_arena_export_results",
+      "method": "GET",
+      "path": "/api/{resource_type}/{resource_id}/export",
+      "auth_tier": "public_read",
+      "operation": "{singular}.export",
+      "target": "{resource_id}",
+      "bridge_approval": "read_only",
+      "description": "Export structured results for a match (?sanitize=1 supported), tournament (?format=json|csv), or campaign (?format=json|csv)."
+    }
+  ]
+}

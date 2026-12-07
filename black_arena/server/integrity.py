@@ -114,6 +114,7 @@ def competition_fingerprint(config: dict) -> str:
         "budget": config.get("budget"),
         "energy": config.get("energy"),
         "role_reversal": bool(config.get("role_reversal")),
+        **({"max_turns": config["max_turns"]} if config.get("max_turns") is not None else {}),
         "scenario_hash": config.get("scenario_hash"),
         "settings_hash": config.get("settings_hash"),
         "roster": {
@@ -175,6 +176,11 @@ def _validate_side(db, team, side, mode, checks, scen, scenario_roles,
                                      f"— it may have been deleted; reselect it, do not fall back silently"})
             ok = False
             kinds[-1] = "missing"
+            continue
+        if kind in ("live", "fixture") and ep and not ep.get("enabled", 1):
+            checks.append({"check": f"{team} endpoint ({ep.get('name')})", "ok": False,
+                           "detail": f"endpoint '{ep.get('name')}' is disabled — enable it before running"})
+            ok = False
             continue
         if kind == "live":
             model = (a.get("model") or "").strip()
@@ -445,6 +451,15 @@ def validate_competition_config(db, body: dict) -> dict:
                    "detail": "requested — reports measured/unavailable honestly"
                    if energy else "disabled — observatory will report UNAVAILABLE honestly"})
 
+    max_turns_override = body.get("max_turns")
+    if max_turns_override is not None:
+        if isinstance(max_turns_override, bool) or not isinstance(max_turns_override, int) or not (1 <= max_turns_override <= 400):
+            checks.append({"check": "max_turns", "ok": False,
+                           "detail": f"max_turns must be an integer in [1, 400], got {max_turns_override!r}"})
+        else:
+            checks.append({"check": "max_turns", "ok": True,
+                           "detail": f"configured round limit: {max_turns_override}"})
+
     # execution classification
     live_n = sum(all_kinds.count(k) for k in GENUINE_KINDS)
     fix_n, hum_n = (all_kinds.count("fixture"), all_kinds.count("human"))
@@ -469,6 +484,7 @@ def validate_competition_config(db, body: dict) -> dict:
         "budget": {"actions": budget.get("actions"), "tokens": budget.get("tokens")},
         "energy": energy,
         "role_reversal": role_reversal,
+        **({"max_turns": max_turns_override} if isinstance(max_turns_override, int) and not isinstance(max_turns_override, bool) else {}),
         "scenario_hash": canonical_hash((scen or {}).get("definition") or {}),
         "settings_hash": canonical_hash(body.get("config") or {}),
         "roster": {

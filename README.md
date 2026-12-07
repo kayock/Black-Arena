@@ -1,4 +1,10 @@
-# Black Arena v1.0.4 — Reliability and Integrity
+# Black Arena v1.1.0 — Native Operational API, Replay Integrity & Samwise Integration
+
+The **v1.1.0** release adds scoped LAN operational APIs ([API documentation](API_DOCUMENTATION.md)), [portable MCP integration specifications](docs/mcp/README.md), idempotent match/tournament/campaign controls, non-mutating provider/model inspection, replay verification repair (`match_ead580242b3764bb` root cause fixed without mutating historical databases), truthful completion reporting, and schema v11 additive migration. See [qualification](QUALIFICATION_REPORT.md), [migration notes](MIGRATION_NOTES.md), [known limitations](KNOWN_LIMITATIONS.md), [repair report](REPAIR_REPORT.md), and [installation and rollback](INSTALL_AND_ROLLBACK.md).
+
+The v1.0.7 candidate corrects scoring, interrupted rounds, provider response handling and inline reasoning. See [qualification](QUALIFICATION_REPORT.md).
+
+The v1.0.6 candidate addresses final-round fairness and provider-native tool calls. See [installation and rollback](INSTALL_AND_ROLLBACK.md) and [protocol setup](docs/PROTOCOL_ADAPTERS.md).
 
 **v1.0.0** completes the five-milestone reliability program: repaired
 reliability and integrity (M1, audit findings D1–D20 reconciled), operator

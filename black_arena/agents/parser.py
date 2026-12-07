@@ -48,10 +48,25 @@ def _repair_json_candidates(text: str) -> list:
     return out
 
 
+def answer_text(text: str) -> str:
+    """Discard leading reasoning blocks and reject ambiguous delimiters."""
+    marker = re.compile(r"</?(?:think|analysis|reasoning)\b[^>]*>", re.I)
+    while marker.search(text):
+        opening = re.match(r"\s*<(think|analysis|reasoning)>", text, re.I)
+        if not opening:
+            return ""
+        closing = marker.search(text, opening.end())
+        if not closing or closing.group().lower() != f"</{opening.group(1).lower()}>":
+            return ""
+        text = text[closing.end():]
+    return text
+
+
 def extract_json_object(text: str) -> Optional[dict]:
     """Pull the first balanced JSON object out of a possibly messy response."""
     if not text:
         return None
+    text = answer_text(text)
     # strip code fences if present
     fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
     candidates = []

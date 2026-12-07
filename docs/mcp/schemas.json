@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Black Arena v1.1.0 Operational API Schemas",
+  "error_format": {
+    "description": "All 4xx/5xx responses return JSON with an error string and optional diagnostic code/operation/target.",
+    "type": "object",
+    "required": ["error"],
+    "properties": {
+      "error": {"type": "string"},
+      "code": {"type": "string", "enum": ["forbidden_client", "forbidden_host", "forbidden_scope", "operation_mismatch", "target_mismatch", "auth_not_configured", "unauthorized"]},
+      "operation": {"type": "string"},
+      "target": {"type": "string"}
+    },
+    "status_codes": {
+      "400": "Invalid request payload, query parameter, config validation error, or declared operation/target header mismatch",
+      "401": "Missing or invalid scoped LAN operational token",
+      "403": "Client IP/Host disallowed or requested route is outside the scoped LAN operational surface",
+      "404": "Resource (match, tournament, campaign, scenario, provider, mode) not found",
+      "409": "State conflict: stale/missing preflight_fingerprint, idempotency payload mismatch, or action invalid in terminal/cancelled status",
+      "502": "Upstream provider/loopback unreachable or adapter failure",
+      "503": "LAN operational auth unconfigured (fail-closed) or server shutting down"
+    }
+  },
+  "definitions": {
+    "Budget": {
+      "type": "object",
+      "properties": {
+        "actions": {"type": "integer", "minimum": 1, "maximum": 100000, "default": 40},
+        "tokens": {"type": "integer", "minimum": 1, "maximum": 10000000, "default": 40000}
+      }
+    },
+    "AgentEntry": {
+      "type": "object",
+      "properties": {
+        "template_id": {"type": "string"},
+        "id": {"type": "string"},
+        "display_name": {"type": "string"},
+        "role": {"type": "string"},
+        "endpoint_id": {"type": "string"},
+        "model": {"type": "string"},
+        "params": {"type": "object"},
+        "budget": {"$ref": "#/definitions/Budget"},
+        "action_protocol": {"type": "string", "enum": ["auto", "meridian_json", "als_json", "openai_tools"]}
+      }
+    },
+    "RosterSide": {
+      "type": "object",
+      "properties": {
+        "roster_id": {"type": "string"},
+        "agents": {"type": "array", "items": {"$ref": "#/definitions/AgentEntry"}}
+      }
+    },
+    "RosterMap": {
+      "type": "object",
+      "properties": {
+        "purple": {"$ref": "#/definitions/RosterSide"},
+        "orange": {"$ref": "#/definitions/RosterSide"}
+      },
+      "required": ["purple", "orange"]
+    },
+    "MatchConfigRequest": {
+      "type": "object",
+      "required": ["scenario_id", "roster"],
+      "properties": {
+        "scenario_id": {"type": "string"},
+        "title": {"type": "string", "maxLength": 160},
+        "seed": {"type": "integer"},
+        "execution_mode": {"type": "string", "enum": ["live", "fixture", "human", "mixed"]},
+        "max_turns": {"type": "integer", "minimum": 1, "maximum": 400},
+        "budget": {"$ref": "#/definitions/Budget"},
+        "role_reversal": {"type": "boolean"},
+        "energy": {"type": "boolean"},
+        "roster": {"$ref": "#/definitions/RosterMap"},
+        "preflight_fingerprint": {"type": "string", "description": "Required by POST /api/matches when execution_mode=='live'"},
+        "idempotency_key": {"type": "string", "maxLength": 200}
+      }
+    },
+    "PreflightResponse": {
+      "type": "object",
+      "required": ["ready", "checks", "fingerprint"],
+      "properties": {
+        "ready": {"type": "boolean"},
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "check": {"type": "string"},
+              "ok": {"type": "boolean"},
+              "detail": {"type": "string"}
+            }
+          }
+        },
+        "config": {"type": "object"},
+        "fingerprint": {"type": "string"},
+        "classification": {"type": "object"},
+        "note": {"type": "string"}
+      }
+    },
+    "MatchProgressResponse": {
+      "type": "object",
+      "required": ["match_id", "status", "turn", "max_turns", "progress_pct", "score_status", "scores"],
+      "properties": {
+        "match_id": {"type": "string"},
+        "status": {"type": "string", "enum": ["created", "ready", "running", "paused", "completed", "terminated", "failed", "cancelled", "interrupted"]},
+        "phase": {"type": "string"},
+        "completion_reason": {"type": "string"},
+        "winner": {"type": "string"},
+        "turn": {"type": "integer"},
+        "max_turns": {"type": "integer"},
+        "progress_pct": {"type": "number"},
+        "elapsed_s": {"type": ["number", "null"]},
+        "event_count": {"type": "integer"},
+        "active_agents": {"type": "integer"},
+        "suspended_agents": {"type": "integer"},
+        "agents": {"type": "array", "items": {"type": "object"}},
+        "score_status": {"type": "string", "enum": ["provisional", "final"]},
+        "scores": {"type": "object"}
+      }
+    },
+    "MatchResultsResponse": {
+      "type": "object",
+      "required": ["match_id", "status", "execution_completed", "all_expected_rounds_completed", "score_status", "metrics", "final_outcome", "model_identities", "replay_verification", "result_trustworthiness"],
+      "properties": {
+        "match_id": {"type": "string"},
+        "status": {"type": "string"},
+        "execution_completed": {"type": "boolean"},
+        "all_expected_rounds_completed": {"type": "boolean"},
+        "early_legitimate_termination": {"type": "boolean"},
+        "incomplete_competition": {"type": "boolean"},
+        "provider_failure": {"type": "boolean"},
+        "has_invalid_model_responses": {"type": "boolean"},
+        "has_rejected_actions": {"type": "boolean"},
+        "score_status": {"type": "string", "enum": ["provisional", "final"]},
+        "scores": {"type": "object"},
+        "metrics": {
+          "type": "object",
+          "required": ["expected_rounds", "actual_rounds", "expected_actions", "accepted_actions", "rejected_actions", "duplicate_actions", "inference_attempts", "provider_failures", "parse_failures", "timeouts", "retries", "failed_agent_turns"],
+          "properties": {
+            "expected_rounds": {"type": "integer"},
+            "actual_rounds": {"type": "integer"},
+            "expected_actions": {"type": "integer"},
+            "expected_actions_for_actual_rounds": {"type": "integer"},
+            "submitted_actions": {"type": "integer"},
+            "accepted_actions": {"type": "integer"},
+            "rejected_actions": {"type": "integer"},
+            "parse_rejected_actions": {"type": "integer"},
+            "rule_rejected_actions": {"type": "integer"},
+            "duplicate_actions": {"type": "integer"},
+            "repeated_identical_actions": {"type": "integer"},
+            "inference_attempts": {"type": "integer"},
+            "model_responses": {"type": "integer"},
+            "provider_failures": {"type": "integer"},
+            "provider_failures_by_domain": {"type": "object"},
+            "provider_failures_by_kind": {"type": "object"},
+            "parse_failures": {"type": "integer"},
+            "timeouts": {"type": "integer"},
+            "retries": {"type": "integer"},
+            "failed_agent_turns": {"type": "integer"},
+            "agent_suspensions": {"type": "array", "items": {"type": "object"}}
+          }
+        },
+        "final_outcome": {"type": "object"},
+        "model_identities": {"type": "object"},
+        "replay_verification": {
+          "type": "object",
+          "properties": {
+            "log_intact": {"type": "boolean"},
+            "events": {"type": "integer"},
+            "first_bad_seq": {"type": ["integer", "null"]},
+            "replay_verified": {"type": "boolean"},
+            "mismatch_count": {"type": "integer"},
+            "mismatches": {"type": "array"},
+            "verdict": {"type": "string"}
+          }
+        },
+        "result_trustworthiness": {
+          "type": "object",
+          "required": ["trustworthy", "status", "reasons", "warnings"],
+          "properties": {
+            "trustworthy": {"type": "boolean"},
+            "status": {"type": "string", "enum": ["verified", "verified_fixture", "provisional", "incomplete", "untrusted"]},
+            "reasons": {"type": "array", "items": {"type": "string"}},
+            "warnings": {"type": "array", "items": {"type": "string"}}
+          }
+        }
+      }
+    },
+    "TournamentCreateRequest": {
+      "type": "object",
+      "required": ["scenario_id", "competitors"],
+      "properties": {
+        "name": {"type": "string"},
+        "scenario_id": {"type": "string"},
+        "format": {"type": "string", "enum": ["round_robin", "round_robin_repeated", "round_robin_role_reversal", "elimination"], "default": "round_robin"},
+        "competitors": {"type": "array", "minItems": 2, "items": {"type": "string", "description": "Saved roster_id"}},
+        "max_turns": {"type": "integer", "minimum": 1, "maximum": 400},
+        "config": {
+          "type": "object",
+          "properties": {
+            "seed": {"type": "integer", "default": 1847},
+            "repeats": {"type": "integer", "minimum": 1},
+            "max_turns": {"type": "integer", "minimum": 1, "maximum": 400},
+            "execution_mode": {"type": "string", "enum": ["live", "fixture", "human", "mixed"]},
+            "budget": {"$ref": "#/definitions/Budget"},
+            "energy": {"type": "boolean"}
+          }
+        },
+        "season_id": {"type": "string"},
+        "idempotency_key": {"type": "string"}
+      }
+    },
+    "CampaignCreateRequest": {
+      "type": "object",
+      "required": ["scenario_id", "sides"],
+      "properties": {
+        "name": {"type": "string"},
+        "scenario_id": {"type": "string"},
+        "rounds": {"type": "integer", "minimum": 1, "maximum": 64, "default": 3},
+        "seed_base": {"type": "integer", "default": 42},
+        "max_turns": {"type": "integer", "minimum": 1, "maximum": 400},
+        "execution_mode": {"type": "string", "enum": ["live", "fixture", "human", "mixed"]},
+        "budget": {"$ref": "#/definitions/Budget"},
+        "carry": {"type": "object"},
+        "sides": {
+          "type": "object",
+          "required": ["purple", "orange"],
+          "properties": {
+            "purple": {"type": "object"},
+            "orange": {"type": "object"}
+          }
+        },
+        "idempotency_key": {"type": "string"}
+      }
+    }
+  }
+}

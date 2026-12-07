@@ -64,3 +64,22 @@ register_adapter("my_protocol", MyAdapter())
 Registered adapters are listed by `GET /api/protocols`, selectable wherever
 protocols are configured, and MUST produce canonical actions (reuse
 `parse_action` for the final translation). See `tests/test_v084_refinement.py::TestProtocolAdapters::test_custom_adapter_registry`.
+
+
+## Provider-native tool calls
+
+Choose `openai_tool_calls` for the agent's protocol. In the agent binding or
+endpoint parameters, supply a provider-format `tools` list with function
+definitions for permitted Arena verbs. For example, the `wait` function has an
+empty object parameter schema. OpenAI-compatible adapters also forward
+`tool_choice` and `parallel_tool_calls` when explicitly configured and supported
+by the selected provider. The Ollama native adapter forwards `tools` and its
+optional `format` (JSON or a schema). Check model and chat-template support
+before depending on native calls.
+
+A provider-native call takes precedence over prose for the `openai_tool_calls`
+and `auto` protocols. The Arena accepts one call with an object of arguments.
+Its regular action validation, permission checks and scoring apply. These calls
+are moves in the simulated Arena. See the [Ollama tool-calling guide](https://docs.ollama.com/capabilities/tool-calling)
+and the [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+for provider-specific capabilities.

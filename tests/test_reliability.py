@@ -309,6 +309,7 @@ class TestRecoveryAndCancellation(AppHarness):
         t0 = time.time()
         self.api(self.base, "POST", f"/api/matches/{mid}/terminate")
         match = self.wait_status(self.base, mid, ("terminated",), timeout=15)
+        self.assertFalse(match.get("winner"))
         self.assertLess(time.time() - t0, 10,
                         "termination must not wait for the in-flight inference")
         _, intel = self.api(self.base, "GET", f"/api/matches/{mid}/intelligence")

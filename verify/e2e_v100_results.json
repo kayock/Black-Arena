@@ -1,6 +1,6 @@
 {
-  "started_at": "2026-11-28T05:36:13.549391+00:00",
-  "finished_at": "2026-11-28T05:37:23.159265+00:00",
+  "started_at": "2026-12-07T00:26:16.486182+00:00",
+  "finished_at": "2026-12-07T00:27:33.840894+00:00",
   "workflows": [
     {
       "name": "W1 Connection Center + probe",
@@ -16,11 +16,11 @@
         },
         {
           "ok": true,
-          "check": "connection test executed (fixture world reachable)"
+          "check": "connection test confirmed fixture world reachable"
         }
       ],
       "error": null,
-      "duration_s": 7.6
+      "duration_s": 7.8
     },
     {
       "name": "W2 Team creation + searchable picker",
@@ -64,7 +64,7 @@
         },
         {
           "ok": true,
-          "check": "mode badge labels the fixture honestly (ai_escape_room \u00b7 seed 4320 \u00b7 FIXTURE)"
+          "check": "mode badge labels the fixture honestly (sandbox \u00b7 seed 1 \u00b7 FIXTURE)"
         },
         {
           "ok": true,
@@ -72,7 +72,7 @@
         }
       ],
       "error": null,
-      "duration_s": 9.2
+      "duration_s": 9.0
     },
     {
       "name": "W4 Mandatory preflight (UI + API enforcement)",
@@ -89,6 +89,30 @@
       ],
       "error": null,
       "duration_s": 1.8
+    },
+    {
+      "name": "W4b Guided setup model discovery",
+      "status": "PASS",
+      "checks": [
+        {
+          "ok": true,
+          "check": "discovered model selected without typing"
+        },
+        {
+          "ok": true,
+          "check": "endpoint switch clears stale model and auto-selects sole advertised ID"
+        },
+        {
+          "ok": true,
+          "check": "orange discovery remains independent of purple"
+        },
+        {
+          "ok": true,
+          "check": "orange selection does not alter purple"
+        }
+      ],
+      "error": null,
+      "duration_s": 0.6
     },
     {
       "name": "W5 Tournament create \u2192 progress \u2192 complete",
@@ -108,7 +132,7 @@
         }
       ],
       "error": null,
-      "duration_s": 8.0
+      "duration_s": 8.1
     },
     {
       "name": "W6 Spectator + commentary + celebration",
@@ -132,6 +156,10 @@
         },
         {
           "ok": true,
+          "check": "open spectator status matches the completed backend match"
+        },
+        {
+          "ok": true,
           "check": "spectator's replayed stream contains the completion event"
         },
         {
@@ -140,7 +168,7 @@
         }
       ],
       "error": null,
-      "duration_s": 22.5
+      "duration_s": 23.1
     },
     {
       "name": "W7 SSE interruption \u2192 restart \u2192 replay",
@@ -160,7 +188,7 @@
         }
       ],
       "error": null,
-      "duration_s": 7.7
+      "duration_s": 11.2
     },
     {
       "name": "W8 One-click rematch",
@@ -176,7 +204,7 @@
         }
       ],
       "error": null,
-      "duration_s": 3.6
+      "duration_s": 3.5
     },
     {
       "name": "W9 Trophy Room + seasons",
@@ -204,7 +232,7 @@
         }
       ],
       "error": null,
-      "duration_s": 3.7
+      "duration_s": 3.6
     },
     {
       "name": "W10 Restart + configuration persistence",
@@ -232,7 +260,7 @@
         }
       ],
       "error": null,
-      "duration_s": 0.4
+      "duration_s": 3.7
     }
   ],
   "screenshots": [
@@ -241,6 +269,7 @@
     "verify/screenshots-e2e/03-quickmatch-started.png",
     "verify/screenshots-e2e/04-quickmatch-completed.png",
     "verify/screenshots-e2e/05-preflight-modal.png",
+    "verify/screenshots-e2e/05b-guided-model-discovery.png",
     "verify/screenshots-e2e/06-tournament-bracket.png",
     "verify/screenshots-e2e/07-spectator.png",
     "verify/screenshots-e2e/08-winner-celebration.png",

@@ -72,6 +72,34 @@ class OpenAICompatAdapter(ModelAdapter):
             return {"ok": False, "latency_ms": None, "models": 0,
                     "detail": f"{e.kind}: {e}", "kind": e.kind}
 
+    def inspect_provider(self, endpoint: dict) -> dict:
+        tmo = min(float((endpoint.get("params") or {}).get("timeout") or 6.0), 8.0)
+        ep_probe = {**endpoint, "params": {**(endpoint.get("params") or {}), "timeout": tmo}}
+        try:
+            models, ms = measure_latency(lambda: self.discover(ep_probe))
+            served = [{**m, "loaded": True, "stored": None} for m in models]
+            loaded = [{"id": m.get("id"), "label": m.get("label")} for m in models if m.get("id")]
+            return {
+                "reachable": True,
+                "compatible": True,
+                "latency_ms": ms,
+                "stored_models": [],
+                "loaded_models": loaded,
+                "served_models": served,
+                "error": None,
+            }
+        except AdapterError as e:
+            return {
+                "reachable": False if e.kind in ("connection", "timeout") else True,
+                "compatible": False if e.kind in ("bad_response", "http", "config") else None,
+                "latency_ms": None,
+                "stored_models": [],
+                "loaded_models": [],
+                "served_models": [],
+                "error": f"{e.kind}: {e}",
+                "error_kind": e.kind,
+            }
+
     # ------------------------------------------------------------- completion
     def _build_payload(self, model: str, messages: list, params: dict) -> dict:
         payload = {"model": model, "messages": messages}
@@ -79,7 +107,7 @@ class OpenAICompatAdapter(ModelAdapter):
         # profile only documents what this backend understands
         passthrough = {}
         prof = profile_for(self.kind).get("passthrough", [])
-        for key in prof + ["stream"]:
+        for key in prof + ["stream", "tools", "tool_choice", "parallel_tool_calls"]:
             if key in params and params[key] is not None:
                 passthrough[key] = params[key]
         if passthrough.get("stream"):
@@ -170,7 +198,9 @@ class OpenAICompatAdapter(ModelAdapter):
         reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
         if not isinstance(reasoning, str):
             reasoning = ""
-        tool_calls = msg.get("tool_calls") or []
+        tool_calls = msg.get("tool_calls")
+        if tool_calls is not None and not isinstance(tool_calls, list):
+            raise AdapterError("invalid completion tool_calls", kind="bad_response")
 
         usage = data.get("usage") or {}
         if not isinstance(usage, dict):
@@ -187,7 +217,7 @@ class OpenAICompatAdapter(ModelAdapter):
         return {
             "text": content_text,
             "reasoning": reasoning,
-            "tool_calls": tool_calls if isinstance(tool_calls, list) else [],
+            "tool_calls": tool_calls or [],
             "usage": {
                 "prompt_tokens": prompt_count,
                 "completion_tokens": completion_count,

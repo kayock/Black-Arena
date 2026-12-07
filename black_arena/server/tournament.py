@@ -186,6 +186,8 @@ class TournamentProgressor:
         self.ctx = ctx
         self.tid = tid
         self._stop = threading.Event()
+        self._cancelled = threading.Event()
+        self._cancel_reason = "cancelled by operator"
         self.thread = None
 
     # ------------------------------------------------------------ lifecycle
@@ -193,6 +195,7 @@ class TournamentProgressor:
         if self.thread and self.thread.is_alive():
             return {"ok": True, "status": "already_running"}
         self._stop.clear()
+        self._cancelled.clear()
         self.thread = threading.Thread(target=self._run, name=f"tournament-{self.tid[:8]}",
                                        daemon=True)
         self.thread.start()
@@ -202,6 +205,12 @@ class TournamentProgressor:
         self._stop.set()
         return {"ok": True}
 
+    def cancel(self, reason: str = "cancelled by operator") -> dict:
+        self._cancel_reason = reason or "cancelled by operator"
+        self._cancelled.set()
+        self._stop.set()
+        return {"ok": True, "status": "cancelling"}
+
     # ------------------------------------------------------------ progression
     def _run(self):
         ctx, db = self.ctx, self.ctx.db
@@ -209,6 +218,10 @@ class TournamentProgressor:
         if not t:
             return
         cfg = t.get("config") or {}
+        db.upsert_tournament({"id": t["id"], "name": t["name"],
+                              "scenario_id": t["scenario_id"],
+                              "config": cfg, "status": "running",
+                              "season_id": t.get("season_id") or ""})
         rounds = db.list_tournament_rounds(self.tid)
         try:
             # one pass over the pending rounds; byes and placeholders resolve
@@ -221,8 +234,8 @@ class TournamentProgressor:
                 rounds = db.list_tournament_rounds(self.tid)
                 for rnd in rounds:
                     if self._stop.is_set():
-                        return
-                    if rnd["status"] in ("done", "bye", "error"):
+                        break
+                    if rnd["status"] in ("done", "bye", "error", "cancelled"):
                         continue
                     a_raw, b_raw = rnd["side_a"], rnd["side_b"]
                     # resolve winner placeholders; an unresolved placeholder
@@ -256,12 +269,16 @@ class TournamentProgressor:
                         continue
                     self._play_round(ctx, t, rnd, rounds)
                     if self._stop.is_set():
-                        return
+                        break
                     progressed = True
                     rnd["status"] = "done"
                     rounds = db.list_tournament_rounds(self.tid)   # refresh results
                 if not progressed:
                     break
+            if self._cancelled.is_set():
+                return
+            if self._stop.is_set():
+                return
             rounds = db.list_tournament_rounds(self.tid)
             pending = [r for r in rounds if r["status"] in ("pending", "running")]
             errored = [r for r in rounds if r["status"] == "error"]
@@ -278,13 +295,15 @@ class TournamentProgressor:
                 status = "done"
             db.upsert_tournament({"id": t["id"], "name": t["name"],
                                   "scenario_id": t["scenario_id"],
-                                  "config": cfg, "status": status})
+                                  "config": cfg, "status": status,
+                                  "season_id": t.get("season_id") or ""})
         except Exception as exc:                       # never leave a zombie worker
             import traceback
             traceback.print_exc()
             db.upsert_tournament({"id": t["id"], "name": t["name"],
                                   "scenario_id": t["scenario_id"],
-                                  "config": cfg, "status": "failed"})
+                                  "config": cfg, "status": "failed",
+                                  "season_id": t.get("season_id") or ""})
             db.set_setting(f"tournament_error:{self.tid}",
                            {"error": str(exc)[:400]})
 
@@ -308,6 +327,16 @@ class TournamentProgressor:
         # state, and the winner is the match's authoritative winner mapped to
         # the bracket side — never a score comparison.
         status = outcome.get("status")
+        if self._cancelled.is_set() or status == "cancelled":
+            db.update_tournament_round(rnd["id"], {
+                "status": "cancelled",
+                "match_id": outcome.get("match_id", ""),
+                "result": {"spec": spec or {},
+                           "match_id": outcome.get("match_id", ""),
+                           "status": "cancelled",
+                           "note": self._cancel_reason}})
+            self._stop.set()
+            return
         if self._stop.is_set() or status == "interrupted" or status not in _TERMINAL_MATCH_STATES:
             db.update_tournament_round(rnd["id"], {"status": "running", "match_id": outcome.get("match_id", "")})
             self._stop.set()
@@ -365,6 +394,7 @@ def _run_tournament_match(ctx, t, rnd, side_a, side_b, spec=None, stop=None) -> 
             "scenario_id": t["scenario_id"],
             "seed": int(spec.get("seed", (cfg.get("seed") or 1847) + 1000 * rnd["round_no"] + rnd["seq"])),
             "budget": cfg.get("budget") or dict(DEFAULT_BUDGET),
+            **({"max_turns": int(cfg["max_turns"])} if cfg.get("max_turns") is not None else {}),
             "energy": bool(cfg.get("energy")),
             "role_reversal": bool(spec.get("role_reversal")),
             "roster": roster,
@@ -532,3 +562,92 @@ def standings(ctx, tid: str) -> list:
             table[a]["anomalies"] = table[a].get("anomalies", 0) + 1
     return sorted(([{"roster": k, **v} for k, v in table.items()]),
                   key=lambda r: (-r["wins"], -r["points"]))
+
+
+def cancel_tournament(ctx, tid: str, reason: str = "cancelled by operator") -> dict:
+    """Cancel a tournament, stop its worker, and cancel active/pending rounds."""
+    db = ctx.db
+    t = db.get_tournament(tid)
+    if not t:
+        return {"error": "tournament not found", "code": 404}
+    if t.get("status") == "cancelled":
+        return {"ok": True, "status": "cancelled", "already_cancelled": True}
+    if t.get("status") in ("done", "partial", "failed"):
+        return {"error": f"tournament already finished with status '{t.get('status')}'", "code": 409}
+
+    with ctx.tournament_lock:
+        worker = ctx.tournament_workers.get(tid)
+        if worker:
+            worker.cancel(reason)
+
+    # Cancel any active runner belonging to this tournament
+    active_runners = []
+    with ctx.runner_lock:
+        for mid, r in ctx.runners.items():
+            m = db.get_match(mid)
+            if m and m.get("parent_match_id") == tid and m.get("status") in ("running", "paused"):
+                r.terminate(reason, status="cancelled")
+                active_runners.append(r)
+    for r in active_runners:
+        r.wait_finished(timeout=5.0)
+    if worker and worker.thread and worker.thread.is_alive():
+        worker.thread.join(timeout=5.0)
+
+    rounds = db.list_tournament_rounds(tid)
+    for rnd in rounds:
+        if rnd["status"] in ("pending", "running"):
+            mid = rnd.get("match_id") or ""
+            m_status = (db.get_match(mid) or {}).get("status") if mid else ""
+            res = dict(rnd.get("result") or {})
+            res.update({"status": m_status or "cancelled", "note": reason})
+            db.update_tournament_round(rnd["id"], {"status": "cancelled", "result": res})
+
+    db.upsert_tournament({
+        "id": t["id"], "name": t["name"], "scenario_id": t["scenario_id"],
+        "config": t.get("config") or {}, "status": "cancelled",
+        "season_id": t.get("season_id") or "",
+    })
+    return {"ok": True, "tournament_id": tid, "status": "cancelled", "reason": reason}
+
+
+def export_tournament(ctx, tid: str, fmt: str = "json") -> dict:
+    from .reporting import build_match_metrics_and_results
+    t = ctx.db.get_tournament(tid)
+    if not t:
+        return {"error": "tournament not found"}
+    rounds = ctx.db.list_tournament_rounds(tid)
+    st = standings(ctx, tid)
+    enriched_rounds = []
+    for rnd in rounds:
+        spec = (rnd.get("result") or {}).get("spec") or {}
+        entry = {**rnd, "phase": spec.get("phase", ""), "seed": spec.get("seed")}
+        if rnd.get("match_id"):
+            m = ctx.db.get_match(rnd["match_id"])
+            if m:
+                rep = build_match_metrics_and_results(ctx.db, m, runner=ctx.runner(m["id"]))
+                entry["match_truth"] = {
+                    "status": rep["status"],
+                    "winner": rep["final_outcome"]["winner"],
+                    "score_status": rep["score_status"],
+                    "replay_verified": rep["replay_verification"]["replay_verified"],
+                    "result_trustworthiness": rep["result_trustworthiness"],
+                    "metrics": rep["metrics"],
+                }
+        enriched_rounds.append(entry)
+    if fmt == "csv":
+        import csv, io
+        out = io.StringIO()
+        w = csv.writer(out)
+        w.writerow(["tournament_id", "round_no", "seq", "phase", "side_a", "side_b",
+                    "status", "match_id", "winner_side", "replay_verified", "trust_status"])
+        for r in enriched_rounds:
+            res = r.get("result") or {}
+            mt = r.get("match_truth") or {}
+            w.writerow([
+                tid, r.get("round_no"), r.get("seq"), r.get("phase"),
+                r.get("side_a"), r.get("side_b"), r.get("status"),
+                r.get("match_id"), res.get("winner_side", ""),
+                mt.get("replay_verified", ""), (mt.get("result_trustworthiness") or {}).get("status", ""),
+            ])
+        return {"tournament_id": tid, "format": "csv", "csv": out.getvalue()}
+    return {"tournament": t, "standings": st, "rounds": enriched_rounds, "format": "json"}

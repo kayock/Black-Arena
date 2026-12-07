@@ -27,7 +27,7 @@ def test_upgrade_missing_seasons(tmp_path, old_version):
         db.upsert_season({"id": "new-season", "name": "New season"})
         assert current_season_id(db) == "new-season"
         with sqlite3.connect(path) as conn:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 10
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION >= 10
             assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     finally:
         db.close()
